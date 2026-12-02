@@ -34,12 +34,26 @@ beforeEach(() => {
   mock.method(Order, 'findByIdAndDelete', () => assert.fail('Webhook must never delete an order'));
   mock.method(Order, 'deleteOne', () => assert.fail('Webhook must never delete an order'));
   mock.method(Order, 'deleteMany', () => assert.fail('Webhook must never delete orders'));
+  mock.method(Order, 'startSession', async () => ({
+    withTransaction: async callback => callback(),
+    endSession: async () => {},
+  }));
   mock.method(FundTransaction, 'deleteMany', async () => ({}));
   mock.method(FundTransaction, 'create', async data => data);
-  mock.method(ShippingConfig, 'findOne', async () => null);
-  mock.method(SystemConfig, 'findOne', async () => ({ value: '{"shopee":1000}' }));
+  mock.method(ShippingConfig, 'findOne', () => ({
+    session: async () => null,
+    then: resolve => Promise.resolve(resolve(null)),
+  }));
+  mock.method(SystemConfig, 'findOne', filter => (
+    filter?.key === 'carrier_cod_accounts'
+      ? { lean: async () => null }
+      : filter?.key === 'return_cost_per_platform'
+        ? { session: async () => ({ value: '{"shopee":1000}' }) }
+      : Promise.resolve({ value: '{"shopee":1000}' })
+  ));
   mock.method(Product, 'find', () => ({
     populate() { return this; },
+    async session() { return [product]; },
     then(resolve) { return Promise.resolve(resolve([product])); },
   }));
   mock.method(inventory, 'triggerAutoConfirmImports', async () => {});
@@ -48,12 +62,13 @@ afterEach(() => mock.restoreAll());
 
 test('return codes and names take priority over conflicting carrier cancellation', () => {
   for (const status of [4, 5, '4', '5']) {
-    assert.equal(classifyPancakeStatus({ status, partner: { partner_status: 'cancelled' } }), 'returned');
+    assert.equal(classifyPancakeStatus({ status, partner: { partner_status: 'cancelled' } }), Number(status) === 4 ? 'returning' : 'returned');
   }
   for (const status_name of ['returning', 'returned', 'Đang hoàn', 'ĐÃ HOÀN', 'chuyển hoàn', ' Đang hoàn hàng ']) {
-    assert.equal(classifyPancakeStatus({ status_name, partner: { partner_status: 'cancelled' } }), 'returned');
+    const expected = ['returned', 'ĐÃ HOÀN'].includes(status_name) ? 'returned' : 'returning';
+    assert.equal(classifyPancakeStatus({ status_name, partner: { partner_status: 'cancelled' } }), expected);
   }
-  assert.equal(classifyPancakeStatus({ status: 7, status_name: 'Đang hoàn' }), 'returned');
+  assert.equal(classifyPancakeStatus({ status: 7, status_name: 'Đang hoàn' }), 'returning');
 });
 
 test('cancellation and removal codes are distinct; ordinary and partial-return states are not full returns', () => {
@@ -70,7 +85,7 @@ test('cancellation and removal codes are distinct; ordinary and partial-return s
 test('partner status is used only when the primary status is not recognized', () => {
   assert.equal(classifyPancakeStatus({ partner: { partner_status: 'RETURNED' } }), 'returned');
   assert.equal(classifyPancakeStatus({ partner: { partner_status: 'Canceled' } }), 'cancelled');
-  assert.equal(classifyPancakeStatus({ status: null, partner: { partner_status: 'returning' } }), 'returned');
+  assert.equal(classifyPancakeStatus({ status: null, partner: { partner_status: 'returning' } }), 'returning');
   assert.equal(classifyPancakeStatus({ status: ' ', partner: { partner_status: 'returned' } }), 'returned');
   assert.equal(classifyPancakeStatus({}), 'other');
 });
@@ -79,12 +94,12 @@ test('status-only return webhook keeps the order, refunds products and charges r
   const order = makeOrder('completed');
   const material = { stock: 10, actualStock: 10, minStock: 1 };
   mock.method(Order, 'findOne', async () => order);
-  mock.method(Order, 'findById', async () => order);
+  mock.method(Order, 'findById', () => ({ session: async () => order }));
   mock.method(Order, 'findByIdAndUpdate', async (_id, changes) => Object.assign(order, changes));
-  mock.method(Material, 'findById', async () => material);
+  mock.method(Material, 'findById', () => ({ session: async () => material }));
   const stockUpdates = mock.method(Material, 'findByIdAndUpdate', async (_id, changes) => Object.assign(material, changes));
 
-  for (const status of ['4', 5, 6, 7, 16]) {
+  for (const status of [5, 6, 7, 16]) {
     const res = response();
     await handlePancakeWebhook({ body: { id: 'pancake-1', status, partner: { partner_status: 'cancelled' } } }, res);
     assert.equal(res.statusCode, 200);
@@ -96,7 +111,7 @@ test('status-only return webhook keeps the order, refunds products and charges r
   assert.equal(order.return_cost, 1000);
   assert.ok(order.returned_at instanceof Date);
   assert.equal(FundTransaction.create.mock.callCount(), 1);
-  assert.equal(FundTransaction.create.mock.calls[0].arguments[0].amount, 1000);
+  assert.equal(FundTransaction.create.mock.calls[0].arguments[0][0].amount, 1000);
   assert.equal(Order.findByIdAndDelete.mock.callCount(), 0);
 });
 
@@ -109,6 +124,21 @@ test('return-processing failure returns an error for retry and never deletes the
   assert.equal(res.statusCode, 500);
   assert.equal(order.status, 'pending');
   assert.equal(Order.findByIdAndDelete.mock.callCount(), 0);
+});
+
+test('Pancake status 4 marks an order as returning without finalizing the return', async () => {
+  const order = makeOrder('pending');
+  mock.method(Order, 'findOne', async () => order);
+  mock.method(orderController, 'markOrderReturning', async () => {
+    order.delivery_status = 'returning';
+    return order;
+  });
+  const res = response();
+  await handlePancakeWebhook({ body: { id: 'pancake-1', status: 4 } }, res);
+  assert.equal(res.statusCode, 200);
+  assert.equal(order.status, 'pending');
+  assert.equal(order.delivery_status, 'returning');
+  assert.equal(FundTransaction.create.mock.callCount(), 0);
 });
 
 test('genuine cancellation is retained; duplicate cancellation and later return do not refund twice', async () => {
@@ -130,7 +160,7 @@ test('genuine cancellation is retained; duplicate cancellation and later return 
 
   const res = response();
   await handlePancakeWebhook({ body: { id: 'pancake-1', status: 5 } }, res);
-  assert.equal(order.status, 'returned');
+  assert.equal(order.status, 'cancelled');
   assert.equal(stockUpdates.mock.callCount(), 1);
 });
 
@@ -199,5 +229,50 @@ test('customer details can be enriched on returned and cancelled orders without 
     assert.ok(save.mock.callCount() >= 1);
   }
   assert.equal(FundTransaction.create.mock.callCount(), 0);
+  assert.equal(FundTransaction.deleteMany.mock.callCount(), 0);
+});
+
+test('Pancake status 16 cannot mark a Shopee order or payout as completed', async () => {
+  const order = makeOrder('pending');
+  mock.method(Order, 'findOne', async () => order);
+  mock.method(FundTransaction, 'findOneAndUpdate', async () => ({}));
+
+  const completedAtShopee = response();
+  await handlePancakeWebhook({ body: {
+    id: 'pancake-1', status: 3, status_name: 'Hoàn thành',
+    customer: { order_sources: ['-3'] },
+    histories: [{ shopee_status: { new: 'COMPLETED' } }],
+  } }, completedAtShopee);
+  assert.equal(order.status, 'pending');
+  assert.equal(order.marketplace_reconciliation, undefined);
+
+  const settled = response();
+  await handlePancakeWebhook({ body: {
+    id: 'pancake-1', status: 16, status_name: 'Đã đối soát',
+    customer: { order_sources: ['-3'] }, buyer_total_amount: 100000,
+  } }, settled);
+  assert.equal(order.status, 'pending');
+  assert.equal(order.marketplace_reconciliation, undefined);
+  assert.equal(settled.statusCode, 200);
+  assert.equal(FundTransaction.findOneAndUpdate.mock.callCount(), 0);
+});
+
+test('Shopee-verified settlement is not reverted by stale Pancake status', async () => {
+  const order = makeOrder('completed');
+  order.marketplace_reconciliation = {
+    provider: 'shopee_manual', settlement_state: 'settled', amount: 93560, status_code: 16,
+  };
+  mock.method(Order, 'findOne', async () => order);
+
+  const res = response();
+  await handlePancakeWebhook({ body: {
+    id: 'pancake-1', status: 5, status_name: 'Đã đóng',
+    customer: { order_sources: ['-3'] }, buyer_total_amount: 93560,
+  } }, res);
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(order.status, 'completed');
+  assert.equal(order.marketplace_reconciliation.provider, 'shopee_manual');
+  assert.equal(order.marketplace_reconciliation.settlement_state, 'settled');
   assert.equal(FundTransaction.deleteMany.mock.callCount(), 0);
 });

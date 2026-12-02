@@ -5,6 +5,7 @@ const mongoose = require('mongoose');
 const { groupFundHistory, filterFundHistory, LEGACY_PAIR_WINDOW_MS } = require('../utils/groupFundHistory');
 const { filterOrphanOrderRevenue } = require('../utils/filterOrphanOrderRevenue');
 const { getFundAccountIds, buildOrderRevenueMap } = require('../utils/carrierCodAccounts');
+const { legacyUnpaidFilter, recognizedRevenueFilter } = require('../utils/fundOrderFilters');
 
 const getRecognizedFundAccountIds = async () => {
   const [configured, historical] = await Promise.all([
@@ -24,15 +25,8 @@ exports.getSummary = async (req, res) => {
 
     // 2. Calculate Platform Balances
     // Get total revenue for each platform
-    const completedOrders = await Order.find({
-      $or: [
-        { status: 'completed' },
-        { payment_method: 'transfer', payment_status: 'paid' },
-      ],
-      status: { $nin: ['cancelled', 'returned'] },
-      delivery_status: { $nin: ['returning', 'returned', 'failed', 'cancelled'] },
-    })
-      .select('source total_price tracking_enabled payment_method shipping_carrier revenue_account')
+    const completedOrders = await Order.find(recognizedRevenueFilter())
+      .select('source total_price tracking_enabled payment_method shipping_carrier revenue_account custom_group custom_other_cost')
       .lean();
 
     // Get total withdrawn for each platform
@@ -112,28 +106,55 @@ exports.getSummary = async (req, res) => {
     ]);
     const totalImportDebt = importDebtAgg.length > 0 ? importDebtAgg[0].totalDebt : 0;
 
-    // Active orders that have not been paid yet (for example COD orders still
-    // being processed). Completed, cancelled and returned orders are excluded.
-    const unpaidOrders = await Order.find({
-      total_price: { $gt: 0 },
-      $or: [
-        { payment_status: 'pending' },
-        { payment_status: { $exists: false } },
-      ],
-      status: { $nin: ['completed', 'cancelled', 'returned'] },
-      delivery_status: { $nin: ['delivered', 'returning', 'returned', 'failed', 'cancelled'] },
-      is_replacement: { $ne: true },
-      is_seeding: { $ne: true },
-    })
-      .select('source total_price payment_method shipping_carrier revenue_account')
-      .lean();
-    const unpaidByAccount = await buildOrderRevenueMap(unpaidOrders);
+    // Reconciled Shopee orders use Pancake's money state. Older records and
+    // other channels retain the previous order/payment fallback.
+    const [legacyUnpaidOrders, shopeePendingOrders, shopeeExpectedOrders] = await Promise.all([
+      Order.find(legacyUnpaidFilter())
+        .select('source total_price payment_method shipping_carrier revenue_account custom_group custom_other_cost')
+        .lean(),
+      Order.find({
+        source: 'shopee',
+        'marketplace_reconciliation.settlement_state': 'pending',
+        'marketplace_reconciliation.amount': { $gt: 0 },
+        is_replacement: { $ne: true },
+        is_seeding: { $ne: true },
+      })
+        .select('source total_price payment_method shipping_carrier revenue_account custom_group custom_other_cost marketplace_reconciliation')
+        .lean(),
+      Order.find({
+        source: 'shopee',
+        'marketplace_reconciliation.settlement_state': 'expected',
+        'marketplace_reconciliation.amount': { $gt: 0 },
+        is_replacement: { $ne: true },
+        is_seeding: { $ne: true },
+      })
+        .select('source total_price payment_method shipping_carrier revenue_account custom_group custom_other_cost marketplace_reconciliation')
+        .lean(),
+    ]);
+    const useReconciledAmount = order => ({
+      ...order,
+      total_price: Number(order.marketplace_reconciliation?.amount || order.total_price || 0),
+    });
+    const unpaidOrders = [...legacyUnpaidOrders, ...shopeePendingOrders.map(useReconciledAmount)];
+    const expectedOrders = shopeeExpectedOrders.map(useReconciledAmount);
+    const pendingByAccount = await buildOrderRevenueMap(unpaidOrders);
+    const expectedByAccount = await buildOrderRevenueMap(expectedOrders);
+    const totalExpectedAmount = Object.values(expectedByAccount)
+      .reduce((sum, amount) => sum + Number(amount || 0), 0);
+    const commonExpectedAmount = expectedByAccount.common || 0;
+    const accountIds = new Set([...Object.keys(pendingByAccount), ...Object.keys(expectedByAccount)]);
+    const unpaidByAccount = Object.fromEntries([...accountIds].map(accountId => [
+      accountId,
+      Number(pendingByAccount[accountId] || 0) + Number(expectedByAccount[accountId] || 0),
+    ]));
     const totalUnpaidAmount = Object.values(unpaidByAccount)
       .reduce((sum, amount) => sum + Number(amount || 0), 0);
     const commonUnpaidAmount = unpaidByAccount.common || 0;
 
     platformBalances.forEach((account) => {
       account.unpaidAmount = unpaidByAccount[account.platform] || 0;
+      // This remains available as a breakdown note. It is already included in unpaidAmount.
+      account.expectedAmount = expectedByAccount[account.platform] || 0;
     });
 
     res.json({
@@ -144,7 +165,10 @@ exports.getSummary = async (req, res) => {
         adminDeposits,
         totalImportDebt,
         totalUnpaidAmount,
-        commonUnpaidAmount
+        commonUnpaidAmount,
+        totalExpectedAmount,
+        commonExpectedAmount,
+        unpaidIncludesExpected: true
       }
     });
   } catch (error) {
@@ -285,7 +309,7 @@ exports.withdrawRevenue = async (req, res) => {
     }
 
     // Double check if available balance is sufficient
-    const completedOrders = await Order.find({ status: 'completed' })
+    const completedOrders = await Order.find(recognizedRevenueFilter())
       .select('source total_price tracking_enabled payment_method shipping_carrier revenue_account')
       .lean();
     const revenueMap = await buildOrderRevenueMap(completedOrders);
@@ -351,7 +375,7 @@ exports.syncFund = async (req, res) => {
       return res.json({ success: true, message: 'Đồng bộ tài sản chung thành công' });
     } else if ((await getRecognizedFundAccountIds()).includes(target)) {
       // Calculate current platform balance
-      const completedOrders = await Order.find({ status: 'completed' })
+      const completedOrders = await Order.find(recognizedRevenueFilter())
         .select('source total_price tracking_enabled payment_method shipping_carrier revenue_account')
         .lean();
       const revenueMap = await buildOrderRevenueMap(completedOrders);
@@ -402,7 +426,7 @@ exports.deleteAllTransactions = async (req, res) => {
     // Vì số dư khả dụng của nền tảng = tổng doanh thu (Order) - rút - điều chỉnh.
     // Xoá lịch sử làm rút/điều chỉnh = 0 -> số dư nền tảng sẽ bị đội lên bằng tổng doanh thu từ trước đến nay.
     // Để reset số dư nền tảng về 0, ta cần chèn 1 giao dịch điều chỉnh âm đúng bằng tổng doanh thu.
-    const completedOrders = await Order.find({ status: 'completed' })
+    const completedOrders = await Order.find(recognizedRevenueFilter())
       .select('source total_price tracking_enabled payment_method shipping_carrier revenue_account')
       .lean();
     const revenueMap = await buildOrderRevenueMap(completedOrders);

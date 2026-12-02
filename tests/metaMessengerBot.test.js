@@ -93,19 +93,16 @@ test('OpenAI sales bot uses a strict schema and does not expose the API key in i
   process.env.OPENAI_SALES_MODEL = 'test-model';
 
   mock.method(Product, 'find', () => ({
-    select: () => ({
-      populate: () => ({
-        populate: () => ({
-          limit: () => ({
-            lean: async () => [{
-              _id: '507f1f77bcf86cd799439011', productId: 'SP-1', name: 'Soft Healing',
-              image: 'https://images.example.com/soft-healing.jpg', description: 'Mùi hương thư giãn',
-              base_price: 149000, base_ingredients: [], skus: [], variant_groups: [],
-            }],
-          }),
-        }),
-      }),
-    }),
+    select() { return this; },
+    populate() { return this; },
+    limit() { return this; },
+    async lean() {
+      return [{
+        _id: '507f1f77bcf86cd799439011', productId: 'SP-1', name: 'Soft Healing',
+        image: 'https://images.example.com/soft-healing.jpg', description: 'Mùi hương thư giãn',
+        base_price: 149000, base_ingredients: [], resolved_base_ingredients: [], skus: [], variant_groups: [],
+      }];
+    },
   }));
   mock.method(MessengerProductProfile, 'find', () => ({ lean: async () => [] }));
   mock.method(MessengerBotKnowledge, 'findOne', () => ({ lean: async () => null }));

@@ -13,6 +13,7 @@ const { skuIngredients, skuUsesBaseFormula } = require('../utils/productIngredie
 const { getFundAccountIds, buildOrderRevenueMap } = require('../utils/carrierCodAccounts');
 const { buildBusinessContext, SUGGESTED_QUESTIONS, buildSmartAlertsPrompt } = require('../utils/aiHelper');
 const { createCurrentUnitCostResolver } = require('../utils/currentOrderCost');
+const { recognizedRevenueFilter } = require('../utils/fundOrderFilters');
 
 const AI_CONFIG_KEY = 'ai_analyst_config';
 const DEFAULT_OPENAI_MODEL = 'gpt-5.4';
@@ -271,10 +272,8 @@ const fetchDashboardData = async (options = {}) => {
       .lean(),
     AffiliateFee.find({}).lean(),
     FundTransaction.aggregate([{ $group: { _id: null, totalBalance: { $sum: '$fund_change' } } }]),
-    Order.find({
-      status: 'completed',
-      delivery_status: { $nin: ['returning', 'returned', 'failed', 'cancelled'] },
-    }).select('source total_price tracking_enabled payment_method shipping_carrier revenue_account').lean(),
+    Order.find(recognizedRevenueFilter())
+      .select('source total_price tracking_enabled payment_method shipping_carrier revenue_account').lean(),
     FundTransaction.aggregate([
       { $match: { type: 'revenue_withdrawal' } },
       { $group: { _id: '$source', totalWithdrawn: { $sum: '$amount' } } },

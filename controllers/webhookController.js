@@ -3,10 +3,15 @@ const Product = require('../models/Product');
 const { skuIngredients, skuUsesBaseFormula } = require('../utils/productIngredients');
 const Material = require('../models/Material');
 const FundTransaction = require('../models/FundTransaction');
-const { buildMaterialDeductions, markOrderReturning, processReturnOrder } = require('./orderController');
+const orderController = require('./orderController');
+const { buildMaterialDeductions } = orderController;
 const { classifyPancakeStatus } = require('../utils/pancakeOrderStatus');
 const { applyPancakeCustomerDetails } = require('../utils/pancakeCustomerDetails');
 const { getEnabledCarrierIds, resolveOrderRevenueAccount } = require('../utils/carrierCodAccounts');
+const {
+  isShopeePancakeOrder,
+  pancakeOrderAmount,
+} = require('../utils/pancakeSettlement');
 
 const revenueAccountForOrder = async order => {
   const snapshot = typeof order?.toObject === 'function' ? order.toObject() : { ...order };
@@ -68,11 +73,11 @@ const generateOrderId = () => `DH-${Math.floor(1000000 + Math.random() * 9000000
  * NOTE: status=8 (Packaging) — đóng gói, không phải hoàn thành.
  * NOTE: shopee_status=COMPLETED — KHÔNG phải đã nhận tiền, chỉ là đơn xong phía khách hàng.
  */
-const checkIsCompleted = (payload) => {
+const checkIsCompleted = (payload, knownSource = '') => {
   const statusName = (payload.status_name || '').toLowerCase();
 
-  // 1. Pancake status code 16 = "Đã đối soát" / Collected money
-  if (payload.status === 16) return true;
+  if (knownSource === 'shopee' || isShopeePancakeOrder(payload)) return false;
+  if (Number(payload.status) === 16) return true;
 
   // 2. status_name keywords (dùng cho các nguồn khác: Facebook, offline, TikTok...)
   if (
@@ -87,17 +92,19 @@ const checkIsCompleted = (payload) => {
     statusName === 'paid'
   ) return true;
 
-  // 3. Shopee status: Khi Pancake cập nhật lịch sử có shopee_status = COMPLETED
-  // Đây chính là lúc Shopee báo "Thanh toán đã chuyển thành công"
-  if (payload.histories && Array.isArray(payload.histories)) {
-    const hasShopeeCompleted = payload.histories.some(
-      (h) => h.shopee_status && h.shopee_status.new === 'COMPLETED'
-    );
-    if (hasShopeeCompleted) return true;
-  }
-
   return false;
 };
+
+const initialShopeeReconciliation = payload => ({
+  provider: 'pancake',
+  status_code: null,
+  status_name: 'Chờ đối chiếu trực tiếp từ Shopee',
+  shopee_status: '',
+  settlement_state: 'expected',
+  amount: pancakeOrderAmount(payload),
+  source_updated_at: null,
+  synced_at: new Date(),
+});
 
 
 exports.handlePancakeWebhook = async (req, res, next) => {
@@ -120,9 +127,15 @@ exports.handlePancakeWebhook = async (req, res, next) => {
     const isReturned = pancakeStatus === 'returned';
     const isCancelled = pancakeStatus === 'cancelled' || pancakeStatus === 'removed';
     if (existingOrder) {
+      const shopeeVerifiedSettlement = existingOrder.marketplace_reconciliation?.provider === 'shopee_manual'
+        && existingOrder.marketplace_reconciliation?.settlement_state === 'settled';
       // Customer metadata can still be enriched after return/cancellation without
       // replaying stock or revenue operations. Partial events keep saved details.
-      if (applyPancakeCustomerDetails(existingOrder, payload)) await existingOrder.save();
+      const customerChanged = applyPancakeCustomerDetails(existingOrder, payload);
+      if (customerChanged) await existingOrder.save();
+      if (shopeeVerifiedSettlement) {
+        return res.status(200).json({ success: true, message: 'Ignored stale Pancake state for Shopee-verified settlement' });
+      }
       // Replayed or stale events must not delete a returned order or refund it twice.
       if (existingOrder.status === 'returned') {
         return res.status(200).json({ success: true, message: 'Order already returned' });
@@ -132,7 +145,7 @@ exports.handlePancakeWebhook = async (req, res, next) => {
         if (existingOrder.status === 'cancelled') {
           return res.status(200).json({ success: true, message: 'Cancelled order cannot enter return flow' });
         }
-        await markOrderReturning(existingOrder._id);
+        await orderController.markOrderReturning(existingOrder._id);
         return res.status(200).json({ success: true, message: 'Order marked as returning' });
       }
 
@@ -141,7 +154,7 @@ exports.handlePancakeWebhook = async (req, res, next) => {
         if (existingOrder.status === 'cancelled') {
           return res.status(200).json({ success: true, message: 'Cancelled order was already refunded' });
         }
-        await processReturnOrder(existingOrder._id, null);
+        await orderController.processReturnOrder(existingOrder._id, null);
         return res.status(200).json({ success: true, message: 'Order marked as returned' });
       }
 
@@ -194,7 +207,7 @@ exports.handlePancakeWebhook = async (req, res, next) => {
       let updated = false;
 
       // Check if order became completed from pending
-      const isCompleted = checkIsCompleted(payload);
+      const isCompleted = checkIsCompleted(payload, existingOrder.source);
       if (isCompleted && existingOrder.status === 'pending') {
         console.log(`Order ${payload.id} is now completed. Marking as completed...`);
         existingOrder.status = 'completed';
@@ -203,15 +216,7 @@ exports.handlePancakeWebhook = async (req, res, next) => {
         // Calculate new amount for transaction log
         // Với đơn marketplace (Shopee, TikTok,...): "Tiền cần thu" = (Tổng - Giảm giá) - Phí sàn
         // Với đơn trực tiếp (Facebook, offline): dùng cash/transfer/cod
-        const calcOrderAmount = (p) => {
-          const feeMarketplace = p.fee_marketplace || 0;
-          if (feeMarketplace > 0) {
-            return Math.max(0, (p.total_price || 0) - (p.total_discount || 0) - feeMarketplace);
-          }
-          const directAmount = (p.cash || 0) + (p.transfer_money || 0) + (p.charged_by_card || 0) + (p.money_to_collect || p.cod || 0);
-          return directAmount > 0 ? directAmount : (p.buyer_total_amount || p.total_price_after_sub_discount || 0);
-        };
-        const newOrderAmount = calcOrderAmount(payload);
+        const newOrderAmount = pancakeOrderAmount(payload);
         const revenueAmount = newOrderAmount > 0 ? newOrderAmount : existingOrder.total_price;
 
         await syncCompletedOrderRevenue(existingOrder, revenueAmount);
@@ -222,17 +227,9 @@ exports.handlePancakeWebhook = async (req, res, next) => {
 
       // Check if total_price changed
       // Với đơn marketplace (Shopee, TikTok,...): "Tiền cần thu" = (Tổng - Giảm giá) - Phí sàn
-      const calcOrderAmountUpdate = (p) => {
-        const feeMarketplace = p.fee_marketplace || 0;
-        if (feeMarketplace > 0) {
-          return Math.max(0, (p.total_price || 0) - (p.total_discount || 0) - feeMarketplace);
-        }
-        const directAmount = (p.cash || 0) + (p.transfer_money || 0) + (p.charged_by_card || 0) + (p.money_to_collect || p.cod || 0);
-        return directAmount > 0 ? directAmount : (p.buyer_total_amount || p.total_price_after_sub_discount || 0);
-      };
-      const newOrderAmount = calcOrderAmountUpdate(payload);
+      const newOrderAmount = pancakeOrderAmount(payload);
 
-      if (newOrderAmount > 0 && existingOrder.total_price !== newOrderAmount) {
+      if (existingOrder.source !== 'shopee' && newOrderAmount > 0 && existingOrder.total_price !== newOrderAmount) {
         console.log(`Order ${payload.id} amount changed from ${existingOrder.total_price} to ${newOrderAmount}. Updating...`);
         existingOrder.total_price = newOrderAmount;
         updated = true;
@@ -518,17 +515,7 @@ exports.handlePancakeWebhook = async (req, res, next) => {
     // Calculate the final actual amount received/to be collected
     // Với đơn marketplace (Shopee, TikTok,...): "Tiền cần thu" = (Tổng - Giảm giá) - Phí sàn → khớp Pancake
     // Với đơn trực tiếp (Facebook, offline): dùng cash/transfer/cod
-    const feeMarketplace = payload.fee_marketplace || 0;
-    let orderAmount;
-    if (feeMarketplace > 0) {
-      orderAmount = Math.max(0, (payload.total_price || 0) - (payload.total_discount || 0) - feeMarketplace);
-    } else {
-      const finalAmount = (payload.cash || 0) +
-                          (payload.transfer_money || 0) +
-                          (payload.charged_by_card || 0) +
-                          (payload.money_to_collect || payload.cod || 0);
-      orderAmount = finalAmount > 0 ? finalAmount : (payload.buyer_total_amount || payload.total_price_after_sub_discount || 0);
-    }
+    const orderAmount = pancakeOrderAmount(payload);
 
     // Determine order date
     // Pancake uses inserted_at or created_at for the order. Sometimes they are at the root level.
@@ -557,8 +544,7 @@ exports.handlePancakeWebhook = async (req, res, next) => {
       orderSource = 'website';
     }
 
-    const statusName = (payload.status_name || '').toLowerCase();
-    const isCompleted = checkIsCompleted(payload);
+    const isCompleted = checkIsCompleted(payload, orderSource);
       // checkIsCompleted kiểm tra:
       // - status=16 (Collected money)
       // - status_name chứa từ khoá hoàn thành
@@ -568,6 +554,9 @@ exports.handlePancakeWebhook = async (req, res, next) => {
     const order = new Order({
       orderId: payload.display_id || payload.id || generateOrderId(),
       pancake_order_id: payload.id,
+      marketplace_reconciliation: orderSource === 'shopee' && !isReturned
+        ? initialShopeeReconciliation(payload)
+        : undefined,
       items: orderItems,
       total_price: orderAmount || 0,
       source: orderSource,
@@ -580,7 +569,7 @@ exports.handlePancakeWebhook = async (req, res, next) => {
       packaging_cost: logisticsCost,
       note: payload.note || '',
       status: initialStatus,
-      delivery_status: isReturned ? 'returned' : 'pending',
+      delivery_status: isReturned ? 'returned' : isReturning ? 'returning' : 'pending',
       returned_at: isReturned ? new Date() : null,
       ordered_at: orderedAt,
     });

@@ -1,11 +1,13 @@
 require('dotenv').config();
 const app = require('./app');
 const connectDB = require('./config/db');
+const { startPancakeReconciliationScheduler } = require('./services/pancakeReconciliationService');
 
 const PORT = process.env.PORT || 5000;
 
 // Kết nối MongoDB rồi mới khởi động server
 connectDB().then(() => {
+  startPancakeReconciliationScheduler();
   app.listen(PORT, () => {
     console.log(`🚀 Server đang chạy tại http://localhost:${PORT}`);
     console.log(`🌍 Môi trường: ${process.env.NODE_ENV}`);

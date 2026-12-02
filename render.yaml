@@ -56,6 +56,12 @@ services:
         value: https://api.candlet.shop/api/auth/facebook/callback
       - key: PANCAKE_WEBHOOK_SECRET
         sync: false
+      - key: PANCAKE_API_KEY
+        sync: false
+      - key: PANCAKE_SHOP_ID
+        sync: false
+      - key: PANCAKE_RECONCILIATION_INTERVAL_MINUTES
+        value: 10
       - key: GEMINI_API_KEY
         sync: false
       - key: OPENAI_API_KEY

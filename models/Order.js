@@ -33,6 +33,23 @@ const orderSchema = new mongoose.Schema({
     unique: true,
   },
   pancake_order_id: { type: String, default: null }, // To prevent duplicates
+  marketplace_reconciliation: {
+    type: new mongoose.Schema({
+      provider: { type: String, enum: ['pancake', 'shopee_manual'], default: 'pancake' },
+      status_code: { type: Number, default: null },
+      status_name: { type: String, default: '' },
+      shopee_status: { type: String, default: '' },
+      settlement_state: {
+        type: String,
+        enum: ['expected', 'pending', 'settled', 'closed', 'unknown'],
+        default: 'unknown',
+      },
+      amount: { type: Number, min: 0, default: 0 },
+      source_updated_at: { type: Date, default: null },
+      synced_at: { type: Date, required: true },
+    }, { _id: false }),
+    default: undefined,
+  },
   tracking_enabled: { type: Boolean, default: false },
   tracking_token: { type: String, unique: true, sparse: true, select: false },
   pancake_details: {

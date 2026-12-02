@@ -6,6 +6,8 @@ const Product = require('../models/Product');
 const Order = require('../models/Order');
 const PaymentSession = require('../models/PaymentSession');
 const ShippingConfig = require('../models/ShippingConfig');
+const SystemConfig = require('../models/SystemConfig');
+const FundTransaction = require('../models/FundTransaction');
 
 // No real database, payment gateway, email or inventory is touched.
 const inventory = require('../utils/inventoryHelpers');
@@ -62,10 +64,12 @@ function mockCheckout() {
   mock.method(Coupon, 'findOneAndUpdate', async () => ({}));
   mock.method(Product, 'find', async () => [product]);
   mock.method(ShippingConfig, 'findOne', async () => null);
+  mock.method(SystemConfig, 'findOne', () => ({ lean: async () => null }));
+  mock.method(FundTransaction, 'create', async data => data);
   mock.method(Order, 'exists', async () => false);
   mock.method(PaymentSession, 'exists', async () => false);
   mock.method(PaymentSession, 'create', async data => ({ ...data, status: 'pending' }));
-  mock.method(Order, 'create', async data => data);
+  mock.method(Order, 'create', async data => ({ ...data, async save() { return this; } }));
 }
 
 const request = (payment_method) => ({ body: {
