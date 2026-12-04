@@ -45,7 +45,7 @@ test('unpaid Shopee balance excludes legacy completed orders and returning order
   assert.equal(res.body.data.commonUnpaidAmount, 0);
 });
 
-test('reconciled Shopee summary includes awaiting-recognition orders in unpaid with a breakdown', async () => {
+test('reconciled Shopee summary merges legacy expected orders into unpaid', async () => {
   const reconciled = (settlement_state, amount, extra = {}) => ({
     source: 'shopee',
     status: settlement_state === 'settled' ? 'completed' : 'pending',
@@ -75,9 +75,8 @@ test('reconciled Shopee summary includes awaiting-recognition orders in unpaid w
   const shopee = res.body.data.platformBalances.find(account => account.platform === 'shopee');
   assert.equal(shopee.availableBalance, 2048795);
   assert.equal(shopee.unpaidAmount, 1154480);
-  assert.equal(shopee.expectedAmount, 233980);
   assert.equal(res.body.data.totalUnpaidAmount, 1154480);
-  assert.equal(res.body.data.totalExpectedAmount, 233980);
-  assert.equal(res.body.data.unpaidIncludesExpected, true);
+  assert.equal(shopee.expectedAmount, undefined);
+  assert.equal(res.body.data.totalExpectedAmount, undefined);
 });
 

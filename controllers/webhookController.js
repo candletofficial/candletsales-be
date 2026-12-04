@@ -12,6 +12,7 @@ const {
   isShopeePancakeOrder,
   pancakeOrderAmount,
 } = require('../utils/pancakeSettlement');
+const { mapPancakeOrderItems, inferPancakeShippingMethod } = require('../utils/pancakeOrderItems');
 
 const revenueAccountForOrder = async order => {
   const snapshot = typeof order?.toObject === 'function' ? order.toObject() : { ...order };
@@ -98,13 +99,135 @@ const checkIsCompleted = (payload, knownSource = '') => {
 const initialShopeeReconciliation = payload => ({
   provider: 'pancake',
   status_code: null,
-  status_name: 'Chờ đối chiếu trực tiếp từ Shopee',
+  status_name: 'Chờ Shopee thanh toán',
   shopee_status: '',
-  settlement_state: 'expected',
+  settlement_state: 'pending',
   amount: pancakeOrderAmount(payload),
   source_updated_at: null,
   synced_at: new Date(),
 });
+
+const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value || {}, key);
+
+const comparableItems = items => (items || []).map(item => ({
+  product_id: String(item.product_id?._id || item.product_id || ''),
+  productId: String(item.productId || ''),
+  product_name: String(item.product_name || ''),
+  product_image: item.product_image || null,
+  sku_id: item.sku_id || null,
+  sku_label: String(item.sku_label || ''),
+  unit_price: Number(item.unit_price || 0),
+  unit_cost: Number(item.unit_cost || 0),
+  quantity: Number(item.quantity || 0),
+}));
+
+const adjustInventoryForPancakeItems = async (oldItems, newItems, oldShippingMethod, newShippingMethod) => {
+  const oldValidItems = (oldItems || []).filter(item => item.product_id);
+  const newValidItems = (newItems || []).filter(item => item.product_id);
+  const oldUsage = await buildMaterialDeductions(oldValidItems, oldShippingMethod);
+  const newUsage = await buildMaterialDeductions(newValidItems, newShippingMethod);
+  const materialIds = new Set([...oldUsage.deductions.keys(), ...newUsage.deductions.keys()]);
+
+  for (const materialId of materialIds) {
+    const oldQuantity = Number(oldUsage.deductions.get(materialId) || 0);
+    const newQuantity = Number(newUsage.deductions.get(materialId) || 0);
+    const stockChange = Number((oldQuantity - newQuantity).toFixed(4));
+    if (!stockChange) continue;
+    const material = await Material.findById(materialId);
+    if (!material) continue;
+    const stock = Number((Number(material.stock || 0) + stockChange).toFixed(4));
+    const actualStock = Number((Number(material.actualStock || 0) + stockChange).toFixed(4));
+    const status = actualStock <= 0 ? 'out_of_stock' : actualStock <= material.minStock ? 'low_stock' : 'in_stock';
+    await Material.findByIdAndUpdate(materialId, { stock, actualStock, status });
+  }
+
+  return Number(newUsage.packagingCost || 0);
+};
+
+const syncPancakeOrderContent = async (order, payload) => {
+  let changed = applyPancakeCustomerDetails(order, payload);
+  const activeInventory = !['returned', 'cancelled'].includes(order.status)
+    && !['returning', 'returned', 'failed', 'cancelled'].includes(order.delivery_status);
+
+  if (Array.isArray(payload.items)) {
+    const nextItems = await mapPancakeOrderItems(payload.items);
+    const nextShippingMethod = inferPancakeShippingMethod(payload);
+    const itemsChanged = JSON.stringify(comparableItems(order.items)) !== JSON.stringify(comparableItems(nextItems));
+    const shippingChanged = order.shippingMethod !== nextShippingMethod;
+    if (itemsChanged || shippingChanged) {
+      if (activeInventory) {
+        order.packaging_cost = await adjustInventoryForPancakeItems(
+          order.items,
+          nextItems,
+          order.shippingMethod,
+          nextShippingMethod,
+        );
+      }
+      order.items = nextItems;
+      order.shippingMethod = nextShippingMethod;
+      changed = true;
+    }
+  }
+
+  const stringFields = {
+    note: hasOwn(payload, 'note') ? String(payload.note || '') : undefined,
+    tracking_url: hasOwn(payload, 'tracking_link') ? String(payload.tracking_link || '') : undefined,
+  };
+  for (const [key, value] of Object.entries(stringFields)) {
+    if (value !== undefined && order[key] !== value) {
+      order[key] = value;
+      changed = true;
+    }
+  }
+
+  const numericFields = {
+    shipping_fee: hasOwn(payload, 'shipping_fee') ? Number(payload.shipping_fee || 0) : undefined,
+    discount_amount: hasOwn(payload, 'total_discount') ? Number(payload.total_discount || 0) : undefined,
+  };
+  for (const [key, value] of Object.entries(numericFields)) {
+    if (value !== undefined && Number.isFinite(value) && Number(order[key] || 0) !== value) {
+      order[key] = value;
+      changed = true;
+    }
+  }
+
+  if (hasOwn(payload, 'cod')) {
+    const paymentMethod = Number(payload.cod || 0) > 0 ? 'cash' : 'transfer';
+    if (order.payment_method !== paymentMethod) {
+      order.payment_method = paymentMethod;
+      changed = true;
+    }
+  }
+
+  const amountFields = [
+    'buyer_total_amount', 'total_price_after_sub_discount', 'total_price', 'total_discount',
+    'fee_marketplace', 'cash', 'transfer_money', 'charged_by_card', 'money_to_collect', 'cod',
+  ];
+  if (amountFields.some(key => hasOwn(payload, key))) {
+    const amount = pancakeOrderAmount(payload);
+    if (Number(order.total_price || 0) !== amount) {
+      order.total_price = amount;
+      changed = true;
+    }
+    if (order.source === 'shopee' && order.marketplace_reconciliation?.provider !== 'shopee_manual') {
+      order.marketplace_reconciliation = {
+        ...(order.marketplace_reconciliation?.toObject?.() || order.marketplace_reconciliation || initialShopeeReconciliation(payload)),
+        status_code: Number.isFinite(Number(payload.status)) ? Number(payload.status) : order.marketplace_reconciliation?.status_code,
+        status_name: String(payload.status_name || order.marketplace_reconciliation?.status_name || 'Chờ Shopee thanh toán'),
+        amount,
+        synced_at: new Date(),
+      };
+      changed = true;
+    }
+  }
+
+  if (payload.display_id && order.orderId !== String(payload.display_id)) {
+    order.orderId = String(payload.display_id);
+    changed = true;
+  }
+
+  return changed;
+};
 
 
 exports.handlePancakeWebhook = async (req, res, next) => {
@@ -129,12 +252,22 @@ exports.handlePancakeWebhook = async (req, res, next) => {
     if (existingOrder) {
       const shopeeVerifiedSettlement = existingOrder.marketplace_reconciliation?.provider === 'shopee_manual'
         && existingOrder.marketplace_reconciliation?.settlement_state === 'settled';
-      // Customer metadata can still be enriched after return/cancellation without
-      // replaying stock or revenue operations. Partial events keep saved details.
-      const customerChanged = applyPancakeCustomerDetails(existingOrder, payload);
-      if (customerChanged) await existingOrder.save();
+      // Every webhook may carry edits made in Pancake. Only fields present in the
+      // payload are applied; full item payloads also reconcile the inventory delta.
+      const previousOrderAmount = Number(existingOrder.total_price || 0);
+      const contentChanged = await syncPancakeOrderContent(existingOrder, payload);
+      if (contentChanged) {
+        if (existingOrder.status === 'completed'
+          && existingOrder.source !== 'shopee'
+          && previousOrderAmount !== Number(existingOrder.total_price || 0)) {
+          await syncCompletedOrderRevenue(existingOrder, existingOrder.total_price);
+        }
+        await existingOrder.save();
+      }
       if (shopeeVerifiedSettlement) {
-        return res.status(200).json({ success: true, message: 'Ignored stale Pancake state for Shopee-verified settlement' });
+        return res.status(200).json({ success: true, message: contentChanged
+          ? 'Order details updated; verified Shopee settlement preserved'
+          : 'Ignored stale Pancake state for Shopee-verified settlement' });
       }
       // Replayed or stale events must not delete a returned order or refund it twice.
       if (existingOrder.status === 'returned') {
@@ -204,7 +337,7 @@ exports.handlePancakeWebhook = async (req, res, next) => {
         return res.status(200).json({ success: true, message: 'Order marked as cancelled and materials refunded' });
       }
 
-      let updated = false;
+      let updated = contentChanged;
 
       // Check if order became completed from pending
       const isCompleted = checkIsCompleted(payload, existingOrder.source);

@@ -27,6 +27,14 @@ const isShopeePancakeOrder = payload => {
 };
 
 const pancakeOrderAmount = payload => {
+  // Pancake already calculates "Tiền cần thu" after every shop discount,
+  // marketplace voucher and platform fee. Prefer that final value when sent.
+  const amountToCollect = numberValue(payload?.money_to_collect || payload?.cod);
+  if (amountToCollect > 0) return amountToCollect;
+
+  const marketplaceAmount = numberValue(payload?.buyer_total_amount || payload?.total_price_after_sub_discount);
+  if (marketplaceAmount > 0) return marketplaceAmount;
+
   const marketplaceFee = numberValue(payload?.fee_marketplace);
   if (marketplaceFee > 0) {
     return Math.max(0,
@@ -36,11 +44,10 @@ const pancakeOrderAmount = payload => {
   }
   const directAmount = numberValue(payload?.cash)
     + numberValue(payload?.transfer_money)
-    + numberValue(payload?.charged_by_card)
-    + numberValue(payload?.money_to_collect || payload?.cod);
+    + numberValue(payload?.charged_by_card);
   return directAmount > 0
     ? directAmount
-    : numberValue(payload?.buyer_total_amount || payload?.total_price_after_sub_discount || payload?.total_price);
+    : numberValue(payload?.total_price);
 };
 
 const sourceUpdatedAt = payload => {

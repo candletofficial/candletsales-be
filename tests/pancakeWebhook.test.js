@@ -232,6 +232,53 @@ test('customer details can be enriched on returned and cancelled orders without 
   assert.equal(FundTransaction.deleteMany.mock.callCount(), 0);
 });
 
+test('existing Pancake orders synchronize edited items, quantity, price and inventory delta', async () => {
+  const order = makeOrder('pending');
+  order.marketplace_reconciliation = {
+    provider: 'pancake', settlement_state: 'pending', amount: 100000, synced_at: new Date(),
+  };
+  const material = { stock: 100, actualStock: 100, minStock: 5 };
+  mock.method(Order, 'findOne', async () => order);
+  mock.method(Material, 'findById', async () => material);
+  const updateStock = mock.method(Material, 'findByIdAndUpdate', async (_id, changes) => Object.assign(material, changes));
+
+  const res = response();
+  await handlePancakeWebhook({ body: {
+    id: 'pancake-1', status: 9, status_name: 'Đang xử lý',
+    customer: { order_sources: ['-3'] },
+    items: [{ sku: 'CANDLE', quantity: 3, variation_info: { name: 'Nến thử nghiệm', retail_price: 50000 } }],
+    total_price_after_sub_discount: 150000,
+    note: 'Ghi chú mới',
+  } }, res);
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(order.items.length, 1);
+  assert.equal(order.items[0].quantity, 3);
+  assert.equal(order.items[0].unit_price, 50000);
+  assert.equal(order.total_price, 150000);
+  assert.equal(order.note, 'Ghi chú mới');
+  assert.equal(order.marketplace_reconciliation.amount, 150000);
+  assert.equal(material.stock, 97);
+  assert.equal(material.actualStock, 97);
+  assert.equal(updateStock.mock.callCount(), 1);
+});
+
+test('partial Pancake events preserve fields that are absent from the payload', async () => {
+  const order = makeOrder('pending');
+  order.note = 'Giữ nguyên';
+  order.shipping_fee = 12000;
+  order.items[0].unit_price = 50000;
+  mock.method(Order, 'findOne', async () => order);
+
+  const res = response();
+  await handlePancakeWebhook({ body: { id: 'pancake-1', status: 9 } }, res);
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(order.note, 'Giữ nguyên');
+  assert.equal(order.shipping_fee, 12000);
+  assert.equal(order.items[0].unit_price, 50000);
+});
+
 test('Pancake status 16 cannot mark a Shopee order or payout as completed', async () => {
   const order = makeOrder('pending');
   mock.method(Order, 'findOne', async () => order);
@@ -252,7 +299,9 @@ test('Pancake status 16 cannot mark a Shopee order or payout as completed', asyn
     customer: { order_sources: ['-3'] }, buyer_total_amount: 100000,
   } }, settled);
   assert.equal(order.status, 'pending');
-  assert.equal(order.marketplace_reconciliation, undefined);
+  assert.equal(order.marketplace_reconciliation.provider, 'pancake');
+  assert.equal(order.marketplace_reconciliation.settlement_state, 'pending');
+  assert.equal(order.marketplace_reconciliation.amount, 100000);
   assert.equal(settled.statusCode, 200);
   assert.equal(FundTransaction.findOneAndUpdate.mock.callCount(), 0);
 });

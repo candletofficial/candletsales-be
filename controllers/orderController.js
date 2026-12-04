@@ -1750,6 +1750,73 @@ exports.markAsRefunded = async (req, res, next) => {
   }
 };
 
+// PATCH /api/orders/:id/marketplace-settlement
+// Chỉ dùng sau khi quản trị viên đã xác minh tiền thực tế trên Shopee.
+exports.markMarketplaceSettled = async (req, res, next) => {
+  try {
+    const order = await Order.findById(req.params.id);
+    if (!order) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy đơn hàng' });
+    }
+    if (order.source !== 'shopee') {
+      return res.status(400).json({ success: false, message: 'Chỉ có thể đối soát thủ công đơn Shopee.' });
+    }
+    if (['returned', 'cancelled'].includes(order.status)
+      || ['returning', 'returned', 'failed', 'cancelled'].includes(order.delivery_status)
+      || ['refund_pending', 'refunded'].includes(order.payment_status)) {
+      return res.status(400).json({ success: false, message: 'Không thể ghi nhận thanh toán cho đơn đã huỷ hoặc hoàn.' });
+    }
+
+    const requestedAmount = Number(req.body?.amount);
+    const storedAmount = Number(order.marketplace_reconciliation?.amount || 0);
+    const amount = Number.isFinite(requestedAmount) && requestedAmount > 0
+      ? requestedAmount
+      : storedAmount > 0 ? storedAmount : Number(order.total_price || 0);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return res.status(400).json({ success: false, message: 'Số tiền Shopee thanh toán không hợp lệ.' });
+    }
+
+    const settledAt = new Date();
+    order.status = 'completed';
+    order.payment_status = 'paid';
+    order.paid_at = order.paid_at || settledAt;
+    order.revenue_account = 'shopee';
+    order.marketplace_reconciliation = {
+      provider: 'shopee_manual',
+      status_code: 16,
+      status_name: 'Đã thanh toán - xác minh trực tiếp trên Shopee',
+      shopee_status: order.marketplace_reconciliation?.shopee_status || 'COMPLETED',
+      settlement_state: 'settled',
+      amount,
+      source_updated_at: settledAt,
+      synced_at: settledAt,
+    };
+    await order.save();
+
+    await FundTransaction.findOneAndUpdate(
+      { order_id: order._id, type: 'order_revenue' },
+      { $set: {
+        amount,
+        fund_change: 0,
+        platform_change: amount,
+        source: 'shopee',
+        order_id: order._id,
+        note: `Doanh thu đơn hàng ${order.orderId} - xác minh trực tiếp trên Shopee`,
+        created_by: req.user?.username || 'Admin',
+      } },
+      { upsert: true, new: true, setDefaultsOnInsert: true },
+    );
+
+    return res.status(200).json({
+      success: true,
+      data: order,
+      message: `Đã ghi nhận Shopee thanh toán ${amount.toLocaleString('vi-VN')}đ.`,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 // PATCH /api/shop/orders/:id/cancel (Khách tự huỷ đơn nếu chưa giao)
 exports.cancelShopOrder = async (req, res, next) => {
   try {

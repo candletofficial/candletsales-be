@@ -108,22 +108,13 @@ exports.getSummary = async (req, res) => {
 
     // Reconciled Shopee orders use Pancake's money state. Older records and
     // other channels retain the previous order/payment fallback.
-    const [legacyUnpaidOrders, shopeePendingOrders, shopeeExpectedOrders] = await Promise.all([
+    const [legacyUnpaidOrders, shopeePendingOrders] = await Promise.all([
       Order.find(legacyUnpaidFilter())
         .select('source total_price payment_method shipping_carrier revenue_account custom_group custom_other_cost')
         .lean(),
       Order.find({
         source: 'shopee',
-        'marketplace_reconciliation.settlement_state': 'pending',
-        'marketplace_reconciliation.amount': { $gt: 0 },
-        is_replacement: { $ne: true },
-        is_seeding: { $ne: true },
-      })
-        .select('source total_price payment_method shipping_carrier revenue_account custom_group custom_other_cost marketplace_reconciliation')
-        .lean(),
-      Order.find({
-        source: 'shopee',
-        'marketplace_reconciliation.settlement_state': 'expected',
+        'marketplace_reconciliation.settlement_state': { $in: ['pending', 'expected'] },
         'marketplace_reconciliation.amount': { $gt: 0 },
         is_replacement: { $ne: true },
         is_seeding: { $ne: true },
@@ -136,25 +127,13 @@ exports.getSummary = async (req, res) => {
       total_price: Number(order.marketplace_reconciliation?.amount || order.total_price || 0),
     });
     const unpaidOrders = [...legacyUnpaidOrders, ...shopeePendingOrders.map(useReconciledAmount)];
-    const expectedOrders = shopeeExpectedOrders.map(useReconciledAmount);
-    const pendingByAccount = await buildOrderRevenueMap(unpaidOrders);
-    const expectedByAccount = await buildOrderRevenueMap(expectedOrders);
-    const totalExpectedAmount = Object.values(expectedByAccount)
-      .reduce((sum, amount) => sum + Number(amount || 0), 0);
-    const commonExpectedAmount = expectedByAccount.common || 0;
-    const accountIds = new Set([...Object.keys(pendingByAccount), ...Object.keys(expectedByAccount)]);
-    const unpaidByAccount = Object.fromEntries([...accountIds].map(accountId => [
-      accountId,
-      Number(pendingByAccount[accountId] || 0) + Number(expectedByAccount[accountId] || 0),
-    ]));
+    const unpaidByAccount = await buildOrderRevenueMap(unpaidOrders);
     const totalUnpaidAmount = Object.values(unpaidByAccount)
       .reduce((sum, amount) => sum + Number(amount || 0), 0);
     const commonUnpaidAmount = unpaidByAccount.common || 0;
 
     platformBalances.forEach((account) => {
       account.unpaidAmount = unpaidByAccount[account.platform] || 0;
-      // This remains available as a breakdown note. It is already included in unpaidAmount.
-      account.expectedAmount = expectedByAccount[account.platform] || 0;
     });
 
     res.json({
@@ -166,9 +145,6 @@ exports.getSummary = async (req, res) => {
         totalImportDebt,
         totalUnpaidAmount,
         commonUnpaidAmount,
-        totalExpectedAmount,
-        commonExpectedAmount,
-        unpaidIncludesExpected: true
       }
     });
   } catch (error) {

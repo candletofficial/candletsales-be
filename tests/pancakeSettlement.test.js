@@ -19,3 +19,15 @@ test('marketplace amount uses selling total minus discounts and platform fee', (
   assert.equal(snapshot.amount, 123440);
   assert.equal(snapshot.settlement_state, 'unknown');
 });
+
+test('Pancake final amount to collect takes priority over incomplete discount fields', () => {
+  const payload = {
+    total_price: 358000,
+    total_discount: 15000,
+    fee_marketplace: 97281,
+    total_price_after_sub_discount: 227819,
+    money_to_collect: 227819,
+    cod: 227819,
+  };
+  assert.equal(pancakeOrderAmount(payload), 227819);
+});
