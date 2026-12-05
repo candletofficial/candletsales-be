@@ -13,6 +13,7 @@ const {
   pancakeOrderAmount,
 } = require('../utils/pancakeSettlement');
 const { mapPancakeOrderItems, inferPancakeShippingMethod } = require('../utils/pancakeOrderItems');
+const { settleShopeeOrder } = require('../services/shopeeSettlementService');
 
 const revenueAccountForOrder = async order => {
   const snapshot = typeof order?.toObject === 'function' ? order.toObject() : { ...order };
@@ -77,7 +78,9 @@ const generateOrderId = () => `DH-${Math.floor(1000000 + Math.random() * 9000000
 const checkIsCompleted = (payload, knownSource = '') => {
   const statusName = (payload.status_name || '').toLowerCase();
 
-  if (knownSource === 'shopee' || isShopeePancakeOrder(payload)) return false;
+  if (knownSource === 'shopee' || isShopeePancakeOrder(payload)) {
+    return Number(payload.status) === 16;
+  }
   if (Number(payload.status) === 16) return true;
 
   // 2. status_name keywords (dùng cho các nguồn khác: Facebook, offline, TikTok...)
@@ -338,6 +341,19 @@ exports.handlePancakeWebhook = async (req, res, next) => {
       }
 
       let updated = contentChanged;
+
+      if (existingOrder.source === 'shopee' && Number(payload.status) === 16) {
+        const amount = pancakeOrderAmount(payload)
+          || Number(existingOrder.marketplace_reconciliation?.amount || 0)
+          || Number(existingOrder.total_price || 0);
+        const settled = await settleShopeeOrder(existingOrder, {
+          amount,
+          provider: 'pancake',
+          statusName: String(payload.status_name || 'Đã đối soát trên Pancake'),
+          settledAt: payload.updated_at ? new Date(payload.updated_at) : new Date(),
+        });
+        updated = settled || updated;
+      }
 
       // Check if order became completed from pending
       const isCompleted = checkIsCompleted(payload, existingOrder.source);
@@ -710,8 +726,17 @@ exports.handlePancakeWebhook = async (req, res, next) => {
     applyPancakeCustomerDetails(order, payload);
     await order.save();
     if (order.status === 'completed') {
-      await syncCompletedOrderRevenue(order, order.total_price);
-      await order.save();
+      if (order.source === 'shopee') {
+        await settleShopeeOrder(order, {
+          amount: order.total_price,
+          provider: 'pancake',
+          statusName: String(payload.status_name || 'Đã đối soát trên Pancake'),
+          settledAt: payload.updated_at ? new Date(payload.updated_at) : new Date(),
+        });
+      } else {
+        await syncCompletedOrderRevenue(order, order.total_price);
+        await order.save();
+      }
     }
     console.log(`Successfully saved Pancake order as: ${order.orderId}`);
 

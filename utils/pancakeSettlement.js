@@ -8,10 +8,9 @@ const pancakeStatusCode = payload => {
   return Number.isInteger(value) ? value : null;
 };
 
-// Pancake's numeric status is an operational order status. It cannot prove
-// whether Shopee has credited the seller balance, so it must never be mapped
-// to a financial settlement state.
-const settlementStateForStatus = () => 'unknown';
+// Pancake status 16 is "Đã đối soát". It is the strongest settlement signal
+// available without Shopee Open API and is also used by the live webhook.
+const settlementStateForStatus = status => Number(status) === 16 ? 'settled' : 'unknown';
 
 const isShopeePancakeOrder = payload => {
   if (!payload) return false;

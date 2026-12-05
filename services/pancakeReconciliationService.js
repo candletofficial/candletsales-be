@@ -2,7 +2,9 @@ const Order = require('../models/Order');
 const SystemConfig = require('../models/SystemConfig');
 const {
   isShopeePancakeOrder,
+  pancakeOrderAmount,
 } = require('../utils/pancakeSettlement');
+const { settleShopeeOrder } = require('./shopeeSettlementService');
 const { decryptConfigSecret, encryptConfigSecret } = require('../utils/encryptedConfig');
 
 const LAST_SYNC_KEY = 'pancake_shopee_reconciliation_last_sync';
@@ -26,7 +28,7 @@ const loadConfiguration = async () => {
     shopId,
     shopName: String(value.shop_name || '').trim(),
     intervalMinutes: normalizedInterval(value.interval_minutes || process.env.PANCAKE_RECONCILIATION_INTERVAL_MINUTES),
-    autoSyncEnabled: value.auto_sync_enabled !== false && Boolean(value.api_key_encrypted && value.shop_id),
+    autoSyncEnabled: value.auto_sync_enabled !== false && Boolean(apiKey && shopId),
     source: storedApiKey && value.shop_id ? 'database' : (apiKey && shopId ? 'environment' : 'none'),
   };
 };
@@ -140,14 +142,14 @@ async function fetchPancakeOrders({ since, timeField = 'updated_at' } = {}) {
 
 async function applyReconciliation(remoteOrders, { mode = 'manual' } = {}) {
   const localOrders = await Order.find({ source: 'shopee' })
-    .select('_id orderId pancake_order_id')
-    .lean();
+    .select('_id orderId pancake_order_id source status delivery_status payment_status total_price paid_at revenue_account marketplace_reconciliation');
   const byPancakeId = new Map(localOrders.filter(order => order.pancake_order_id)
     .map(order => [String(order.pancake_order_id), order]));
   const byDisplayId = new Map(localOrders.map(order => [String(order.orderId), order]));
   const differences = [];
   const matchedIds = new Set();
   let matched = 0;
+  let changed = 0;
   let missingLocal = 0;
   const syncedAt = new Date();
 
@@ -164,6 +166,27 @@ async function applyReconciliation(remoteOrders, { mode = 'manual' } = {}) {
     if (matchedIds.has(String(local._id))) continue;
     matchedIds.add(String(local._id));
     matched += 1;
+
+    if (Number(remote.status) === 16) {
+      try {
+        const amount = pancakeOrderAmount(remote)
+          || Number(local.marketplace_reconciliation?.amount || 0)
+          || Number(local.total_price || 0);
+        const didChange = await settleShopeeOrder(local, {
+          amount,
+          provider: 'pancake',
+          statusName: String(remote.status_name || 'Đã đối soát trên Pancake'),
+          settledAt: remote.updated_at ? new Date(remote.updated_at) : syncedAt,
+        });
+        if (didChange) changed += 1;
+      } catch (error) {
+        if (differences.length < 100) differences.push({
+          type: 'settlement_skipped',
+          orderId: local.orderId,
+          reason: error.message,
+        });
+      }
+    }
   }
 
   const states = await Order.aggregate([
@@ -182,10 +205,10 @@ async function applyReconciliation(remoteOrders, { mode = 'manual' } = {}) {
   }
   await SystemConfig.findOneAndUpdate(
     { key: LAST_SYNC_KEY },
-    { value: { synced_at: syncedAt, mode: `${mode}_read_only`, fetched: remoteOrders.length, matched, changed: 0, missing_local: missingLocal } },
+    { value: { synced_at: syncedAt, mode, fetched: remoteOrders.length, matched, changed, missing_local: missingLocal } },
     { upsert: true, new: true, setDefaultsOnInsert: true },
   );
-  return { configured: true, readOnly: true, syncedAt, fetched: remoteOrders.length, matched, changed: 0, missingLocal, counts, totals, differences };
+  return { configured: true, readOnly: false, syncedAt, fetched: remoteOrders.length, matched, changed, missingLocal, counts, totals, differences };
 }
 
 async function reconcileShopee({ full = false, lookbackDays = DEFAULT_LOOKBACK_DAYS } = {}) {

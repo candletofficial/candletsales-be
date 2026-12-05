@@ -279,7 +279,7 @@ test('partial Pancake events preserve fields that are absent from the payload', 
   assert.equal(order.items[0].unit_price, 50000);
 });
 
-test('Pancake status 16 cannot mark a Shopee order or payout as completed', async () => {
+test('Pancake status 16 immediately settles a Shopee order while COMPLETED alone does not', async () => {
   const order = makeOrder('pending');
   mock.method(Order, 'findOne', async () => order);
   mock.method(FundTransaction, 'findOneAndUpdate', async () => ({}));
@@ -298,12 +298,14 @@ test('Pancake status 16 cannot mark a Shopee order or payout as completed', asyn
     id: 'pancake-1', status: 16, status_name: 'Đã đối soát',
     customer: { order_sources: ['-3'] }, buyer_total_amount: 100000,
   } }, settled);
-  assert.equal(order.status, 'pending');
+  assert.equal(order.status, 'completed');
+  assert.equal(order.payment_status, 'paid');
+  assert.equal(order.revenue_account, 'shopee');
   assert.equal(order.marketplace_reconciliation.provider, 'pancake');
-  assert.equal(order.marketplace_reconciliation.settlement_state, 'pending');
+  assert.equal(order.marketplace_reconciliation.settlement_state, 'settled');
   assert.equal(order.marketplace_reconciliation.amount, 100000);
   assert.equal(settled.statusCode, 200);
-  assert.equal(FundTransaction.findOneAndUpdate.mock.callCount(), 0);
+  assert.equal(FundTransaction.findOneAndUpdate.mock.callCount(), 1);
 });
 
 test('Shopee-verified settlement is not reverted by stale Pancake status', async () => {

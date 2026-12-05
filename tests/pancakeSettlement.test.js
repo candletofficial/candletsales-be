@@ -6,10 +6,12 @@ const {
   settlementStateForStatus,
 } = require('../utils/pancakeSettlement');
 
-test('Pancake operational statuses never infer Shopee settlement', () => {
-  for (const code of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 15, 16, 17, 20]) {
+test('only Pancake reconciliation status 16 infers Shopee settlement', () => {
+  for (const code of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 15, 17, 20]) {
     assert.equal(settlementStateForStatus(code), 'unknown');
   }
+  assert.equal(settlementStateForStatus(16), 'settled');
+  assert.equal(settlementStateForStatus('16'), 'settled');
 });
 
 test('marketplace amount uses selling total minus discounts and platform fee', () => {

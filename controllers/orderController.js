@@ -1766,7 +1766,6 @@ exports.markMarketplaceSettled = async (req, res, next) => {
       || ['refund_pending', 'refunded'].includes(order.payment_status)) {
       return res.status(400).json({ success: false, message: 'Không thể ghi nhận thanh toán cho đơn đã huỷ hoặc hoàn.' });
     }
-
     const requestedAmount = Number(req.body?.amount);
     const storedAmount = Number(order.marketplace_reconciliation?.amount || 0);
     const amount = Number.isFinite(requestedAmount) && requestedAmount > 0
@@ -1776,36 +1775,13 @@ exports.markMarketplaceSettled = async (req, res, next) => {
       return res.status(400).json({ success: false, message: 'Số tiền Shopee thanh toán không hợp lệ.' });
     }
 
-    const settledAt = new Date();
-    order.status = 'completed';
-    order.payment_status = 'paid';
-    order.paid_at = order.paid_at || settledAt;
-    order.revenue_account = 'shopee';
-    order.marketplace_reconciliation = {
-      provider: 'shopee_manual',
-      status_code: 16,
-      status_name: 'Đã thanh toán - xác minh trực tiếp trên Shopee',
-      shopee_status: order.marketplace_reconciliation?.shopee_status || 'COMPLETED',
-      settlement_state: 'settled',
+    const { settleShopeeOrder } = require('../services/shopeeSettlementService');
+    await settleShopeeOrder(order, {
       amount,
-      source_updated_at: settledAt,
-      synced_at: settledAt,
-    };
-    await order.save();
-
-    await FundTransaction.findOneAndUpdate(
-      { order_id: order._id, type: 'order_revenue' },
-      { $set: {
-        amount,
-        fund_change: 0,
-        platform_change: amount,
-        source: 'shopee',
-        order_id: order._id,
-        note: `Doanh thu đơn hàng ${order.orderId} - xác minh trực tiếp trên Shopee`,
-        created_by: req.user?.username || 'Admin',
-      } },
-      { upsert: true, new: true, setDefaultsOnInsert: true },
-    );
+      provider: 'shopee_manual',
+      statusName: 'xác minh trực tiếp trên Shopee',
+      createdBy: req.user?.username || 'Admin',
+    });
 
     return res.status(200).json({
       success: true,
