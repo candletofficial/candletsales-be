@@ -424,8 +424,9 @@ exports.getDashboardStats = async (req, res) => {
     const currentReturnCosts = returnedCurrent.reduce((sum, o) => sum + (o.return_cost || 0), 0);
     const prevReturnCosts = returnedPrev.reduce((sum, o) => sum + (o.return_cost || 0), 0);
 
-    const realProfitCurrent = revCurrent - currentCOGS - adCurrentTotal - currentLogistics - currentReturnCosts - currentReplacementCost - currentSeedingCost - affiliateFeeCurrentTotal;
-    const realProfitPrev = revPrev - prevCOGS - adPrevTotal - prevLogistics - prevReturnCosts - prevReplacementCost - prevSeedingCost - affiliateFeePrevTotal;
+    // Chi phí seeding được theo dõi riêng và không làm giảm lợi nhuận ròng.
+    const realProfitCurrent = revCurrent - currentCOGS - adCurrentTotal - currentLogistics - currentReturnCosts - currentReplacementCost - affiliateFeeCurrentTotal;
+    const realProfitPrev = revPrev - prevCOGS - adPrevTotal - prevLogistics - prevReturnCosts - prevReplacementCost - affiliateFeePrevTotal;
     const realProfitGrowth = realProfitPrev === 0 ? null : ((realProfitCurrent - realProfitPrev) / Math.abs(realProfitPrev) * 100);
 
     // 2. Chart data (X days)

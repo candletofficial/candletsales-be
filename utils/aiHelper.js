@@ -43,7 +43,7 @@ Hiện chưa có dữ liệu kinh doanh. Hãy trả lời các câu hỏi chung 
 - Doanh thu thuần (đơn hoạt động/hoàn tất, không tính đơn hoàn/hủy/đền bù/seeding): ${formatCurrency(d.totalRevenue)} (So với kỳ trước: ${formatPct(d.revenueGrowth)})
 - Số đơn hàng tính doanh thu: ${d.newOrders} đơn (So với kỳ trước: ${formatPct(d.ordersGrowth)})
 - Giá trị đơn hàng trung bình (AOV): ${formatCurrency(aov)}
-- Lợi nhuận thực tế (Real Profit = Doanh thu - COGS - Ads - Logistics - Phí hoàn - Đơn đền bù - Seeding - Affiliate): ${formatCurrency(d.realProfit)} (Biên lợi nhuận ròng: ${formatRatioPct(netMargin)}, So với kỳ trước: ${formatPct(d.realProfitGrowth)})
+- Lợi nhuận thực tế (Real Profit = Doanh thu - COGS - Ads - Logistics - Phí hoàn - Đơn đền bù - Affiliate; chi phí seeding theo dõi riêng): ${formatCurrency(d.realProfit)} (Biên lợi nhuận ròng: ${formatRatioPct(netMargin)}, So với kỳ trước: ${formatPct(d.realProfitGrowth)})
 - Giá vốn hàng bán & đóng gói (COGS): ${formatCurrency(d.cogs)} (Chiếm ${formatRatioPct(cogsRatio)} doanh thu)
 - Chi phí quảng cáo (Ads): ${formatCurrency(d.adCost)} (Chiếm ${formatRatioPct(adRatio)} doanh thu${roas ? `, ROAS tổng: ${roas}x` : ''}, So với kỳ trước: ${formatPct(d.adCostGrowth)})
 - Phí Affiliate phân bổ trong kỳ: ${formatCurrency(d.affiliateFee)}
