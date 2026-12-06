@@ -129,6 +129,7 @@ const orderSchema = new mongoose.Schema({
   is_replacement: { type: Boolean, default: false },
   is_seeding: { type: Boolean, default: false },
   seeding_cost: { type: Number, default: 0 },
+  seeding_marked_at: { type: Date, default: null },
   ordered_at: { type: Date, default: Date.now },
   // Trạng thái đơn hàng tổng quát
   status: {

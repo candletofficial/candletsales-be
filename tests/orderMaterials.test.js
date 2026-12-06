@@ -187,6 +187,30 @@ test('custom order products do not deduct standard packing materials or packing 
   assert.equal(shippingConfigQueried, false);
 });
 
+test('seeding material usage skips product formula and keeps delivery packing materials', async () => {
+  const product = {
+    _id: ids.product,
+    product_type: 'normal',
+    base_ingredients: [{ ingredient_id: ids.old, quantity: 2 }],
+    skus: [],
+  };
+  mock.method(Product, 'find', () => query([product]));
+  mock.method(ShippingConfig, 'findOne', () => query({
+    materials: [{ material_id: ids.extra, quantity: 1 }],
+  }));
+  mock.method(Material, 'findById', () => query({ _id: ids.extra, price: 1200 }));
+
+  const result = await buildMaterialDeductions(
+    [{ product_id: ids.product, quantity: 3 }],
+    'standard',
+    null,
+    { includeProductMaterials: false },
+  );
+
+  assert.deepEqual([...result.deductions], [[ids.extra, 1]]);
+  assert.equal(result.packagingCost, 1200);
+});
+
 test('custom order material snapshots cannot be edited', async () => {
   const { req, order, state } = setup();
   order.custom_group = 'CT đã chốt';

@@ -67,7 +67,9 @@ async function settleShopeeOrder(order, {
       platform_change: paidAmount,
       source: 'shopee',
       order_id: order._id,
-      note: `Doanh thu đơn hàng ${order.orderId} - ${statusName}`,
+      note: order.is_seeding
+        ? `Tiền Shopee thanh toán đơn seeding ${order.orderId} - ${statusName}`
+        : `Doanh thu đơn hàng ${order.orderId} - ${statusName}`,
       created_by: createdBy,
     } },
     { upsert: true, new: true, setDefaultsOnInsert: true },

@@ -200,7 +200,9 @@ const calcStatus = (actualStock, minStock) => {
  * Tính toán lượng nguyên liệu cần trừ cho một item đơn hàng.
  * Trả về { deductions: Map<ingredient_id_string, totalQuantity>, packagingCost: Number }
  */
-const buildMaterialDeductions = async (items, shippingMethod = 'standard', session = null) => {
+const buildMaterialDeductions = async (items, shippingMethod = 'standard', session = null, options = {}) => {
+  const includeProductMaterials = options.includeProductMaterials !== false;
+  const includeShippingMaterials = options.includeShippingMaterials !== false;
   // Gom product_id cần fetch
   const productIds = [...new Set(items.map(i => i.product_id))];
   const productQuery = Product.find({ _id: { $in: productIds } });
@@ -226,9 +228,11 @@ const buildMaterialDeductions = async (items, shippingMethod = 'standard', sessi
 
     const qty = item.quantity; // số lượng sản phẩm trong đơn
 
-    // Use this item's saved recipe for edits, returns and deletions as well.
-    for (const bi of itemMaterials(item, product)) {
-      addDeduct(bi.ingredient_id, bi.quantity * qty);
+    // Seeding orders only consume delivery/packing materials, not the recipe.
+    if (includeProductMaterials) {
+      for (const bi of itemMaterials(item, product)) {
+        addDeduct(bi.ingredient_id, bi.quantity * qty);
+      }
     }
   }
 
@@ -236,7 +240,7 @@ const buildMaterialDeductions = async (items, shippingMethod = 'standard', sessi
   let packagingCost = 0;
   // Custom orders are production estimates and use their own complete recipe.
   // Do not add the store's standard packing materials or packing cost.
-  if (shippingMethod && !hasCustomProduct) {
+  if (includeShippingMaterials && shippingMethod && !hasCustomProduct) {
     const shippingQuery = ShippingConfig.findOne({ method: shippingMethod });
     const shippingConfig = await (session ? shippingQuery.session(session) : shippingQuery);
     if (shippingConfig && shippingConfig.materials && shippingConfig.materials.length > 0) {
@@ -253,6 +257,10 @@ const buildMaterialDeductions = async (items, shippingMethod = 'standard', sessi
 
   return { deductions, packagingCost };
 };
+
+const materialOptionsForOrder = order => ({
+  includeProductMaterials: order?.is_seeding !== true,
+});
 
 const paymentSessionPayload = (session) => ({
   orderId: session.order_reference,
@@ -512,7 +520,12 @@ exports.createOrder = async (req, res, next) => {
     }
 
     // 1. Tính lượng nguyên liệu cần trừ & kiểm tra tồn kho & tính phí đóng gói
-    const { deductions, packagingCost } = await buildMaterialDeductions(items, shippingMethod);
+    const { deductions, packagingCost } = await buildMaterialDeductions(
+      items,
+      shippingMethod,
+      null,
+      { includeProductMaterials: is_seeding !== true },
+    );
     
     // Kiểm tra xem số lượng nguyên liệu tồn kho có đủ đáp ứng không
     for (const [materialId, deductQty] of deductions.entries()) {
@@ -729,6 +742,12 @@ exports.updateOrder = async (req, res, next) => {
     if (oldOrder.custom_group) {
       return res.status(409).json({ success: false, message: 'Đơn hàng custom đã được chốt và không thể chỉnh sửa.' });
     }
+    // An order converted to seeding is an accounting snapshot. Generic edits
+    // must not turn it back into a normal sale or alter the paid seeding cost.
+    if (oldOrder.seeding_marked_at) {
+      is_seeding = true;
+      seeding_cost = oldOrder.seeding_cost;
+    }
     if (Array.isArray(items)) items = preserveOrderMaterials(items, oldOrder.items);
     const transitionError = trackingTransitionError(oldOrder, delivery_status);
     if (transitionError) return res.status(400).json({ success: false, message: transitionError });
@@ -844,8 +863,8 @@ exports.updateOrder = async (req, res, next) => {
     }
 
     // 1. Tính toán lượng nguyên liệu cũ và mới
-    const oldResult = await buildMaterialDeductions(oldOrder.items, oldOrder.shippingMethod);
-    const newResult = await buildMaterialDeductions(items, shippingMethod);
+    const oldResult = await buildMaterialDeductions(oldOrder.items, oldOrder.shippingMethod, null, materialOptionsForOrder(oldOrder));
+    const newResult = await buildMaterialDeductions(items, shippingMethod, null, { includeProductMaterials: is_seeding !== true });
     
     const oldDeductions = oldResult.deductions;
     const newDeductions = newResult.deductions;
@@ -975,7 +994,12 @@ exports.updateOrder = async (req, res, next) => {
         // Hoàn lại toàn bộ nguyên liệu vào kho
         if (oldOrder.status !== 'cancelled' && oldOrder.status !== 'returned') {
           try {
-            const { deductions: refunds } = await buildMaterialDeductions(oldOrder.tracking_enabled ? items : oldOrder.items, shippingMethod || oldOrder.shippingMethod);
+            const { deductions: refunds } = await buildMaterialDeductions(
+              oldOrder.tracking_enabled ? items : oldOrder.items,
+              shippingMethod || oldOrder.shippingMethod,
+              null,
+              materialOptionsForOrder(oldOrder),
+            );
             const updatePromises = [];
             for (const [materialId, refundQty] of refunds.entries()) {
               updatePromises.push((async () => {
@@ -1207,7 +1231,7 @@ exports.deleteOrder = async (req, res, next) => {
       }, { session });
 
       if (restoreStock === 'true' && !alreadyRefunded) {
-        const { deductions: refunds } = await buildMaterialDeductions(order.items, order.shippingMethod, session);
+        const { deductions: refunds } = await buildMaterialDeductions(order.items, order.shippingMethod, session, materialOptionsForOrder(order));
         for (const [materialId, refundQty] of refunds.entries()) {
           const mat = await Material.findById(materialId).session(session);
           if (!mat) continue;
@@ -1294,7 +1318,7 @@ exports.processReturnOrder = async (orderId, explicitReturnCost = null) => {
       if (!Number.isFinite(returnCost) || returnCost < 0) throw new Error('Chi phí hoàn không hợp lệ');
 
       // Chỉ hoàn nguyên liệu thuộc sản phẩm; bao bì vận chuyển đã sử dụng không được hoàn.
-      const { deductions: refunds } = await buildMaterialDeductions(order.items, null, session);
+      const { deductions: refunds } = await buildMaterialDeductions(order.items, null, session, materialOptionsForOrder(order));
       for (const [materialId, refundQty] of refunds.entries()) {
         const mat = await Material.findById(materialId).session(session);
         if (!mat) throw new Error(`Không tìm thấy nguyên liệu ${materialId} để hoàn kho`);
@@ -1484,7 +1508,7 @@ exports.updateDeliveryStatus = async (req, res, next) => {
       // Hoàn lại nguyên liệu vào kho nếu đơn chưa bị huỷ/hoàn trước đó
       if (order.status !== 'cancelled' && order.status !== 'returned') {
         try {
-          const { deductions: refunds } = await buildMaterialDeductions(order.items, order.shippingMethod);
+          const { deductions: refunds } = await buildMaterialDeductions(order.items, order.shippingMethod, null, materialOptionsForOrder(order));
           const updatePromises = [];
           for (const [materialId, refundQty] of refunds.entries()) {
             updatePromises.push((async () => {
@@ -1794,6 +1818,103 @@ exports.markMarketplaceSettled = async (req, res, next) => {
 };
 
 // PATCH /api/shop/orders/:id/cancel (Khách tự huỷ đơn nếu chưa giao)
+// Converts a pending Shopee order into a seeding order. Its explicit seeding
+// cost is paid from the common fund, while product recipe materials are restored.
+exports.markAsSeeding = async (req, res, next) => {
+  const session = await Order.startSession();
+  try {
+    let order;
+    let seedingAmount = 0;
+    let wasAlreadySeeding = false;
+    await session.withTransaction(async () => {
+      order = await Order.findById(req.params.id).session(session);
+      if (!order) throw Object.assign(new Error('Không tìm thấy đơn hàng'), { statusCode: 404 });
+      if (order.source !== 'shopee') {
+        throw Object.assign(new Error('Chỉ có thể đánh dấu seeding cho đơn Shopee.'), { statusCode: 400 });
+      }
+      if (order.is_seeding) {
+        wasAlreadySeeding = true;
+        seedingAmount = Number(order.seeding_cost || 0);
+        return;
+      }
+      if (['returned', 'cancelled'].includes(order.status)
+        || ['returning', 'returned', 'failed', 'cancelled'].includes(order.delivery_status)) {
+        throw Object.assign(new Error('Không thể đánh dấu seeding cho đơn đã huỷ hoặc hoàn.'), { statusCode: 400 });
+      }
+      if (order.marketplace_reconciliation?.settlement_state === 'settled' || order.payment_status === 'paid') {
+        throw Object.assign(new Error('Đơn đã được Shopee thanh toán nên không thể chuyển thành đơn seeding.'), { statusCode: 409 });
+      }
+
+      seedingAmount = Number(req.body?.seeding_cost);
+      if (!Number.isFinite(seedingAmount) || seedingAmount <= 0) {
+        throw Object.assign(new Error('Chi phí seeding phải lớn hơn 0.'), { statusCode: 400 });
+      }
+
+      const balanceRows = await FundTransaction.aggregate([
+        { $group: { _id: null, totalBalance: { $sum: '$fund_change' } } },
+      ]).session(session);
+      const commonBalance = Number(balanceRows[0]?.totalBalance || 0);
+      if (commonBalance < seedingAmount) {
+        const error = new Error('Tài sản chung không đủ để thanh toán chi phí seeding.');
+        error.statusCode = 400;
+        error.code = 'INSUFFICIENT_FUND';
+        error.requiredAmount = seedingAmount - commonBalance;
+        throw error;
+      }
+
+      const { deductions: productMaterials } = await buildMaterialDeductions(
+        order.items,
+        null,
+        session,
+        { includeProductMaterials: true, includeShippingMaterials: false },
+      );
+      for (const [materialIdValue, quantity] of productMaterials.entries()) {
+        const material = await Material.findById(materialIdValue).session(session);
+        if (!material) continue;
+        const stock = Number((Number(material.stock || 0) + quantity).toFixed(4));
+        const actualStock = Number((Number(material.actualStock || 0) + quantity).toFixed(4));
+        await Material.findByIdAndUpdate(materialIdValue, {
+          stock,
+          actualStock,
+          status: calcStatus(actualStock, material.minStock),
+        }, { session });
+      }
+
+      order.is_seeding = true;
+      order.seeding_cost = seedingAmount;
+      order.seeding_marked_at = new Date();
+      await order.save({ session });
+
+      await FundTransaction.findOneAndUpdate(
+        { order_id: order._id, type: 'seeding_payment' },
+        { $set: {
+          amount: seedingAmount,
+          fund_change: -seedingAmount,
+          platform_change: 0,
+          source: 'shopee',
+          order_id: order._id,
+          note: `Chi phí đơn seeding ${order.orderId}`,
+          created_by: req.user?.username || 'Admin',
+        } },
+        { upsert: true, new: true, setDefaultsOnInsert: true, session },
+      );
+      await FundTransaction.deleteMany({ order_id: order._id, type: 'order_revenue' }, { session });
+    });
+
+    return res.status(200).json({
+      success: true,
+      data: order,
+      message: wasAlreadySeeding
+        ? 'Đơn hàng đã là đơn seeding.'
+        : `Đã đánh dấu đơn seeding và trừ ${seedingAmount.toLocaleString('vi-VN')}đ từ tài sản chung.`,
+    });
+  } catch (error) {
+    next(error);
+  } finally {
+    await session.endSession();
+  }
+};
+
 exports.cancelShopOrder = async (req, res, next) => {
   try {
     const id = req.params.id;
@@ -1833,7 +1954,7 @@ exports.cancelShopOrder = async (req, res, next) => {
 
     // Hoàn lại nguyên liệu vào kho
     try {
-      const { deductions: refunds } = await buildMaterialDeductions(order.items, order.shippingMethod);
+      const { deductions: refunds } = await buildMaterialDeductions(order.items, order.shippingMethod, null, materialOptionsForOrder(order));
       const updatePromises = [];
       for (const [materialId, refundQty] of refunds.entries()) {
         updatePromises.push((async () => {

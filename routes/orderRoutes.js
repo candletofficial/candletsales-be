@@ -10,6 +10,7 @@ const {
   updateDeliveryStatus,
   markAsRefunded,
   markMarketplaceSettled,
+  markAsSeeding,
 } = require('../controllers/orderController');
 
 const { protect, adminOnly } = require('../middlewares/authMiddleware');
@@ -26,5 +27,6 @@ router.route('/:id/return').patch(markAsReturned);
 router.route('/:id/delivery-status').patch(updateDeliveryStatus);
 router.route('/:id/refund').patch(markAsRefunded);
 router.route('/:id/marketplace-settlement').patch(markMarketplaceSettled);
+router.route('/:id/seeding').patch(markAsSeeding);
 
 module.exports = router;

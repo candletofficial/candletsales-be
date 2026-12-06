@@ -68,3 +68,28 @@ test('cancelled or returned marketplace orders cannot be marked as paid', async 
   }
   assert.equal(ledger.mock.callCount(), 0);
 });
+
+test('Shopee payout for a seeding order still credits the Shopee account', async () => {
+  const order = shopeeOrder({ is_seeding: true, seeding_cost: 50000 });
+  mock.method(Order, 'findById', async () => order);
+  mock.method(FundTransaction, 'findOneAndUpdate', async (filter, update) => {
+    assert.deepEqual(filter, { order_id: 'order-1', type: 'order_revenue' });
+    assert.equal(update.$set.fund_change, 0);
+    assert.equal(update.$set.platform_change, 113440);
+    assert.match(update.$set.note, /Shopee thanh toán đơn seeding/);
+    return update.$set;
+  });
+
+  const res = response();
+  await markMarketplaceSettled(
+    { params: { id: order._id }, body: { amount: 113440 }, user: { username: 'Admin' } },
+    res,
+    fail,
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(order.is_seeding, true);
+  assert.equal(order.seeding_cost, 50000);
+  assert.equal(order.payment_status, 'paid');
+  assert.equal(order.revenue_account, 'shopee');
+});

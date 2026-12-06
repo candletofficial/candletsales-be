@@ -126,11 +126,12 @@ const comparableItems = items => (items || []).map(item => ({
   quantity: Number(item.quantity || 0),
 }));
 
-const adjustInventoryForPancakeItems = async (oldItems, newItems, oldShippingMethod, newShippingMethod) => {
+const adjustInventoryForPancakeItems = async (oldItems, newItems, oldShippingMethod, newShippingMethod, isSeeding = false) => {
   const oldValidItems = (oldItems || []).filter(item => item.product_id);
   const newValidItems = (newItems || []).filter(item => item.product_id);
-  const oldUsage = await buildMaterialDeductions(oldValidItems, oldShippingMethod);
-  const newUsage = await buildMaterialDeductions(newValidItems, newShippingMethod);
+  const options = { includeProductMaterials: !isSeeding };
+  const oldUsage = await buildMaterialDeductions(oldValidItems, oldShippingMethod, null, options);
+  const newUsage = await buildMaterialDeductions(newValidItems, newShippingMethod, null, options);
   const materialIds = new Set([...oldUsage.deductions.keys(), ...newUsage.deductions.keys()]);
 
   for (const materialId of materialIds) {
@@ -166,6 +167,7 @@ const syncPancakeOrderContent = async (order, payload) => {
           nextItems,
           order.shippingMethod,
           nextShippingMethod,
+          order.is_seeding,
         );
       }
       order.items = nextItems;
@@ -314,7 +316,12 @@ exports.handlePancakeWebhook = async (req, res, next) => {
           await FundTransaction.deleteMany({ order_id: order._id });
           
           if (order.status !== 'returned') {
-            const { deductions: refunds } = await buildMaterialDeductions(order.items, order.shippingMethod);
+            const { deductions: refunds } = await buildMaterialDeductions(
+              order.items,
+              order.shippingMethod,
+              null,
+              { includeProductMaterials: order.is_seeding !== true },
+            );
             const updatePromises = [];
             for (const [materialId, refundQty] of refunds.entries()) {
               updatePromises.push(
