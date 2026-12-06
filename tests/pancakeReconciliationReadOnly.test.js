@@ -37,3 +37,71 @@ test('Pancake API reconciliation settles status 16 orders missed by the webhook'
   assert.equal(report.counts.pending, 8);
   assert.equal(report.totals.expected, 233980);
 });
+
+test('a paid reconciliation session settles its matching Shopee order', async () => {
+  const local = [{
+    _id: 'local-2', orderId: 'SHOPEE-2', pancake_order_id: 'remote-2', pancake_system_id: 'system-2', source: 'shopee',
+    status: 'pending', payment_status: 'pending', total_price: 120000,
+    marketplace_reconciliation: { provider: 'pancake', settlement_state: 'pending', amount: 120000 },
+    async save() { return this; },
+  }];
+  mock.method(Order, 'find', () => ({ async select() { return local; } }));
+  mock.method(Order, 'aggregate', async () => ([]));
+  mock.method(FundTransaction, 'findOneAndUpdate', async () => ({}));
+  mock.method(SystemConfig, 'findOneAndUpdate', async () => ({}));
+
+  const report = await applyReconciliation([], {
+    mode: 'test',
+    reconciliationSessions: [{
+      payment_status: 'paid', paid_at: '2026-12-06T10:30:00.000Z',
+      orders: [{ order_id: 'system-2', result: 'succeed', cod_amount: 111058 }],
+    }],
+  });
+
+  assert.equal(report.changed, 1);
+  assert.equal(report.reconciliationSessions, 1);
+  assert.equal(local[0].status, 'completed');
+  assert.equal(local[0].marketplace_reconciliation.amount, 111058);
+});
+
+test('delivered status without a seller payout signal remains pending', async () => {
+  const local = [{
+    _id: 'local-3', orderId: 'SHOPEE-3', pancake_order_id: 'remote-3', source: 'shopee',
+    status: 'pending', payment_status: 'pending', total_price: 105745,
+    marketplace_reconciliation: { provider: 'pancake', settlement_state: 'pending', amount: 105745 },
+    async save() { return this; },
+  }];
+  mock.method(Order, 'find', () => ({ async select() { return local; } }));
+  mock.method(Order, 'aggregate', async () => ([]));
+  mock.method(FundTransaction, 'findOneAndUpdate', async () => ({}));
+  mock.method(SystemConfig, 'findOneAndUpdate', async () => ({}));
+
+  const report = await applyReconciliation([{ id: 'remote-3', status: 3 }], { mode: 'test' });
+
+  assert.equal(report.matched, 1);
+  assert.equal(report.changed, 0);
+  assert.equal(local[0].status, 'pending');
+});
+
+test('a reconciliation mismatch never settles the order', async () => {
+  const local = [{
+    _id: 'local-4', orderId: 'SHOPEE-4', pancake_system_id: 'system-4', source: 'shopee',
+    status: 'pending', payment_status: 'pending', total_price: 500000,
+    marketplace_reconciliation: { provider: 'pancake', settlement_state: 'pending', amount: 500000 },
+    async save() { return this; },
+  }];
+  mock.method(Order, 'find', () => ({ async select() { return local; } }));
+  mock.method(Order, 'aggregate', async () => ([]));
+  mock.method(SystemConfig, 'findOneAndUpdate', async () => ({}));
+
+  const report = await applyReconciliation([], {
+    reconciliationSessions: [{
+      payment_status: 'paid',
+      orders: [{ order_id: 'system-4', result: 'mismatch', cod_amount: 500000 }],
+    }],
+  });
+
+  assert.equal(report.changed, 0);
+  assert.equal(local[0].status, 'pending');
+  assert.equal(report.differences[0].type, 'reconciliation_mismatch');
+});

@@ -33,6 +33,7 @@ const orderSchema = new mongoose.Schema({
     unique: true,
   },
   pancake_order_id: { type: String, default: null }, // To prevent duplicates
+  pancake_system_id: { type: String, default: null, index: true },
   marketplace_reconciliation: {
     type: new mongoose.Schema({
       provider: { type: String, enum: ['pancake', 'shopee_manual'], default: 'pancake' },

@@ -12,6 +12,26 @@ const pancakeStatusCode = payload => {
 // available without Shopee Open API and is also used by the live webhook.
 const settlementStateForStatus = status => Number(status) === 16 ? 'settled' : 'unknown';
 
+const validDateValue = value => {
+  if (!value) return null;
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+};
+
+// These fields represent money paid/reconciled to the seller. Do not use generic
+// buyer payment fields because a prepaid Shopee order can still be unpaid to shop.
+const pancakePaidAt = payload => validDateValue(payload?.paid_at)
+  || validDateValue(payload?.partner?.paid_at)
+  || validDateValue(payload?.reconciliation?.paid_at);
+
+const isPancakeOrderSettled = payload => {
+  if (Number(payload?.status) === 16) return true;
+  if (pancakePaidAt(payload)) return true;
+  return String(payload?.reconciliation?.payment_status || '').trim().toLowerCase() === 'paid';
+};
+
+const settlementStateForPayload = payload => isPancakeOrderSettled(payload) ? 'settled' : 'unknown';
+
 const isShopeePancakeOrder = payload => {
   if (!payload) return false;
   const sources = payload.order_sources || payload.customer?.order_sources || [];
@@ -64,7 +84,7 @@ const reconciliationSnapshot = (payload, syncedAt = new Date()) => ({
     || payload?.partner?.partner_status
     || payload?.histories?.find?.(entry => entry?.shopee_status)?.shopee_status?.new
     || ''),
-  settlement_state: settlementStateForStatus(payload?.status),
+  settlement_state: settlementStateForPayload(payload),
   amount: pancakeOrderAmount(payload),
   source_updated_at: sourceUpdatedAt(payload),
   synced_at: syncedAt,
@@ -73,7 +93,10 @@ const reconciliationSnapshot = (payload, syncedAt = new Date()) => ({
 module.exports = {
   isShopeePancakeOrder,
   pancakeOrderAmount,
+  pancakePaidAt,
   pancakeStatusCode,
+  isPancakeOrderSettled,
   reconciliationSnapshot,
+  settlementStateForPayload,
   settlementStateForStatus,
 };

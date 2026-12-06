@@ -10,7 +10,9 @@ const { applyPancakeCustomerDetails } = require('../utils/pancakeCustomerDetails
 const { getEnabledCarrierIds, resolveOrderRevenueAccount } = require('../utils/carrierCodAccounts');
 const {
   isShopeePancakeOrder,
+  isPancakeOrderSettled,
   pancakeOrderAmount,
+  pancakePaidAt,
 } = require('../utils/pancakeSettlement');
 const { mapPancakeOrderItems, inferPancakeShippingMethod } = require('../utils/pancakeOrderItems');
 const { settleShopeeOrder } = require('../services/shopeeSettlementService');
@@ -79,7 +81,7 @@ const checkIsCompleted = (payload, knownSource = '') => {
   const statusName = (payload.status_name || '').toLowerCase();
 
   if (knownSource === 'shopee' || isShopeePancakeOrder(payload)) {
-    return Number(payload.status) === 16;
+    return isPancakeOrderSettled(payload);
   }
   if (Number(payload.status) === 16) return true;
 
@@ -342,7 +344,7 @@ exports.handlePancakeWebhook = async (req, res, next) => {
 
       let updated = contentChanged;
 
-      if (existingOrder.source === 'shopee' && Number(payload.status) === 16) {
+      if (existingOrder.source === 'shopee' && isPancakeOrderSettled(payload)) {
         const amount = pancakeOrderAmount(payload)
           || Number(existingOrder.marketplace_reconciliation?.amount || 0)
           || Number(existingOrder.total_price || 0);
@@ -350,7 +352,7 @@ exports.handlePancakeWebhook = async (req, res, next) => {
           amount,
           provider: 'pancake',
           statusName: String(payload.status_name || 'Đã đối soát trên Pancake'),
-          settledAt: payload.updated_at ? new Date(payload.updated_at) : new Date(),
+          settledAt: pancakePaidAt(payload) || (payload.updated_at ? new Date(payload.updated_at) : new Date()),
         });
         updated = settled || updated;
       }
@@ -703,6 +705,7 @@ exports.handlePancakeWebhook = async (req, res, next) => {
     const order = new Order({
       orderId: payload.display_id || payload.id || generateOrderId(),
       pancake_order_id: payload.id,
+      pancake_system_id: payload.system_id || null,
       marketplace_reconciliation: orderSource === 'shopee' && !isReturned
         ? initialShopeeReconciliation(payload)
         : undefined,
@@ -731,7 +734,7 @@ exports.handlePancakeWebhook = async (req, res, next) => {
           amount: order.total_price,
           provider: 'pancake',
           statusName: String(payload.status_name || 'Đã đối soát trên Pancake'),
-          settledAt: payload.updated_at ? new Date(payload.updated_at) : new Date(),
+          settledAt: pancakePaidAt(payload) || (payload.updated_at ? new Date(payload.updated_at) : new Date()),
         });
       } else {
         await syncCompletedOrderRevenue(order, order.total_price);
