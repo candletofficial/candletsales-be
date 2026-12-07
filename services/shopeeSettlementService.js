@@ -22,8 +22,8 @@ async function settleShopeeOrder(order, {
     throw error;
   }
 
-  const paidAmount = Number(amount || order.marketplace_reconciliation?.amount || order.total_price || 0);
-  if (!Number.isFinite(paidAmount) || paidAmount <= 0) {
+  const paidAmount = Number(amount ?? order.marketplace_reconciliation?.amount ?? order.total_price ?? 0);
+  if (!Number.isFinite(paidAmount)) {
     const error = new Error('Số tiền Shopee thanh toán không hợp lệ.');
     error.statusCode = 400;
     throw error;
@@ -43,6 +43,7 @@ async function settleShopeeOrder(order, {
     && order.status === 'completed'
     && order.payment_status === 'paid';
 
+  order.total_price = paidAmount;
   order.status = 'completed';
   order.payment_status = 'paid';
   order.paid_at = order.paid_at || settledAt;
@@ -62,7 +63,7 @@ async function settleShopeeOrder(order, {
   await FundTransaction.findOneAndUpdate(
     { order_id: order._id, type: 'order_revenue' },
     { $set: {
-      amount: paidAmount,
+      amount: Math.abs(paidAmount),
       fund_change: 0,
       platform_change: paidAmount,
       source: 'shopee',

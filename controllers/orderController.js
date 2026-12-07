@@ -28,14 +28,17 @@ const shouldAutoCollectToCommonFund = (order, revenueAccount) => {
 const autoCollectionSource = (order, revenueAccount) => revenueAccount === 'common' ? 'common' : order.source;
 
 const orderRevenueAmount = order => Math.max(
-  0,
+  order?.source === 'shopee' ? -Infinity : 0,
   Number(order?.total_price || 0) - (order?.custom_group ? Number(order?.custom_other_cost || 0) : 0),
 );
 
 const isRecognizedOrderRevenue = order => {
-  if (!order || orderRevenueAmount(order) <= 0) return false;
+  if (!order || (order.source !== 'shopee' && orderRevenueAmount(order) <= 0)) return false;
   if (['cancelled', 'returned'].includes(order.status)) return false;
   if (['returning', 'returned', 'failed', 'cancelled'].includes(order.delivery_status)) return false;
+  if (order.source === 'shopee' && order.marketplace_reconciliation) {
+    return order.marketplace_reconciliation.settlement_state === 'settled';
+  }
   return order.status === 'completed'
     || (order.payment_method === 'transfer' && order.payment_status === 'paid');
 };
@@ -173,11 +176,11 @@ const backfillLegacyCustomOtherCosts = async (orders = []) => {
     await Order.updateOne({ _id: legacy._id }, { $set: { custom_other_cost: customOtherCost } });
     await FundTransaction.updateMany(
       { order_id: legacy._id, type: 'order_revenue' },
-      { $set: { amount: revenueAmount, platform_change: revenueAmount } },
+      { $set: { amount: Math.abs(revenueAmount), platform_change: revenueAmount } },
     );
     await FundTransaction.updateMany(
       { order_id: legacy._id, type: 'revenue_withdrawal', note: /^Tự động chuyển doanh thu / },
-      { $set: { amount: revenueAmount, fund_change: revenueAmount } },
+      { $set: { amount: Math.abs(revenueAmount), fund_change: revenueAmount } },
     );
     const document = documentsById.get(String(legacy._id));
     if (document) document.custom_other_cost = customOtherCost;
@@ -653,7 +656,7 @@ exports.createOrder = async (req, res, next) => {
     if (isAutoFund && recognizesRevenue) {
       await FundTransaction.create({
         type: 'revenue_withdrawal',
-        amount: revenueAmount,
+        amount: Math.abs(revenueAmount),
         fee: 0,
         fund_change: revenueAmount,
         source: autoCollectionSource(order, revenueAccount),
@@ -667,7 +670,7 @@ exports.createOrder = async (req, res, next) => {
     if (recognizesRevenue) {
       await FundTransaction.create({
         type: 'order_revenue',
-        amount: revenueAmount,
+        amount: Math.abs(revenueAmount),
         fund_change: 0,
         platform_change: revenueAmount,
         source: revenueAccount,
@@ -1148,7 +1151,7 @@ exports.updateOrder = async (req, res, next) => {
       } else {
         await FundTransaction.create({
           type: 'revenue_withdrawal',
-          amount: revenueAmount,
+          amount: Math.abs(revenueAmount),
           fee: 0,
           fund_change: revenueAmount,
           source: autoCollectionSource(order, revenueAccount),
@@ -1166,16 +1169,16 @@ exports.updateOrder = async (req, res, next) => {
     // Xử lý FundTransaction cho order_revenue
     if (recognizesRevenue) {
       const existingRevTx = await FundTransaction.findOne({ order_id: order._id, type: 'order_revenue' });
-      if (revenueAmount > 0) {
+      if (revenueAmount !== 0 || order.source === 'shopee') {
         if (existingRevTx) {
-          existingRevTx.amount = revenueAmount;
+          existingRevTx.amount = Math.abs(revenueAmount);
           existingRevTx.platform_change = revenueAmount;
           existingRevTx.source = revenueAccount;
           await existingRevTx.save();
         } else {
           await FundTransaction.create({
             type: 'order_revenue',
-            amount: revenueAmount,
+            amount: Math.abs(revenueAmount),
             fund_change: 0,
             platform_change: revenueAmount,
             source: revenueAccount,
@@ -1570,18 +1573,18 @@ exports.updateDeliveryStatus = async (req, res, next) => {
       const revenueAmount = orderRevenueAmount(order);
 
       // Ghi nhận doanh thu nền tảng nếu chưa có
-      if (revenueAmount > 0) {
+      if (revenueAmount !== 0 || order.source === 'shopee') {
         const revenueAccount = await revenueAccountForOrder(order);
         const existingRevTx = await FundTransaction.findOne({ order_id: order._id, type: 'order_revenue' });
         if (existingRevTx) {
-          existingRevTx.amount = revenueAmount;
+          existingRevTx.amount = Math.abs(revenueAmount);
           existingRevTx.platform_change = revenueAmount;
           existingRevTx.source = revenueAccount;
           await existingRevTx.save();
         } else {
           await FundTransaction.create({
             type: 'order_revenue',
-            amount: revenueAmount,
+            amount: Math.abs(revenueAmount),
             fund_change: 0,
             platform_change: revenueAmount,
             source: revenueAccount,
@@ -1603,7 +1606,7 @@ exports.updateDeliveryStatus = async (req, res, next) => {
           note: /^Tự động chuyển doanh thu /,
         });
         if (!existingCollection) await FundTransaction.create({
-          type: 'revenue_withdrawal', amount: revenueAmount, fee: 0,
+          type: 'revenue_withdrawal', amount: Math.abs(revenueAmount), fee: 0,
           fund_change: revenueAmount, source: autoCollectionSource(order, revenueAccount), order_id: order._id,
           note: `Tự động chuyển doanh thu đơn ${order.orderId} vào tài sản chung`,
           created_by: req.user?.username || 'Admin',
@@ -1790,12 +1793,9 @@ exports.markMarketplaceSettled = async (req, res, next) => {
       || ['refund_pending', 'refunded'].includes(order.payment_status)) {
       return res.status(400).json({ success: false, message: 'Không thể ghi nhận thanh toán cho đơn đã huỷ hoặc hoàn.' });
     }
-    const requestedAmount = Number(req.body?.amount);
-    const storedAmount = Number(order.marketplace_reconciliation?.amount || 0);
-    const amount = Number.isFinite(requestedAmount) && requestedAmount > 0
-      ? requestedAmount
-      : storedAmount > 0 ? storedAmount : Number(order.total_price || 0);
-    if (!Number.isFinite(amount) || amount <= 0) {
+    const rawAmount = req.body?.amount;
+    const amount = Number(rawAmount ?? order.marketplace_reconciliation?.amount ?? order.total_price ?? 0);
+    if (rawAmount === '' || !Number.isFinite(amount)) {
       return res.status(400).json({ success: false, message: 'Số tiền Shopee thanh toán không hợp lệ.' });
     }
 

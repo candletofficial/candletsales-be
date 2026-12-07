@@ -12,7 +12,9 @@ const {
   isShopeePancakeOrder,
   isPancakeOrderSettled,
   pancakeOrderAmount,
+  hasPancakeOrderAmount,
   pancakePaidAt,
+  pancakeShopeeStatus,
 } = require('../utils/pancakeSettlement');
 const { mapPancakeOrderItems, inferPancakeShippingMethod } = require('../utils/pancakeOrderItems');
 const { settleShopeeOrder } = require('../services/shopeeSettlementService');
@@ -70,12 +72,12 @@ const generateOrderId = () => `DH-${Math.floor(1000000 + Math.random() * 9000000
  * Áp dụng cho cả đợt tạo mới và cập nhật đơn hàng từ Pancake webhook.
  *
  * Timeline Shopee:
- *   COMPLETED (shopee_status) = khách xác nhận nhận hàng, nhưng Shopee VẪN GIỮ TIỀN (3-15 ngày)
+ *   COMPLETED (shopee_status) = ghi nhận Shopee đã thanh toán theo quy tắc của shop.
  *   status=16 "Đã đối soát"   = Shopee thực sự chuyển tiền vào tài khoản → MỚI là hoàn thành
  *
  * NOTE: status=3 (Received / TO_CONFIRM_RECEIVE) — chưa nhận tiền.
  * NOTE: status=8 (Packaging) — đóng gói, không phải hoàn thành.
- * NOTE: shopee_status=COMPLETED — KHÔNG phải đã nhận tiền, chỉ là đơn xong phía khách hàng.
+ * Chỉ dùng sự kiện Shopee mới nhất để tránh nhận lại sự kiện hoàn thành cũ.
  */
 const checkIsCompleted = (payload, knownSource = '') => {
   const statusName = (payload.status_name || '').toLowerCase();
@@ -105,7 +107,7 @@ const initialShopeeReconciliation = payload => ({
   provider: 'pancake',
   status_code: null,
   status_name: 'Chờ Shopee thanh toán',
-  shopee_status: '',
+  shopee_status: pancakeShopeeStatus(payload),
   settlement_state: 'pending',
   amount: pancakeOrderAmount(payload),
   source_updated_at: null,
@@ -221,6 +223,7 @@ const syncPancakeOrderContent = async (order, payload) => {
         ...(order.marketplace_reconciliation?.toObject?.() || order.marketplace_reconciliation || initialShopeeReconciliation(payload)),
         status_code: Number.isFinite(Number(payload.status)) ? Number(payload.status) : order.marketplace_reconciliation?.status_code,
         status_name: String(payload.status_name || order.marketplace_reconciliation?.status_name || 'Chờ Shopee thanh toán'),
+        shopee_status: pancakeShopeeStatus(payload) || order.marketplace_reconciliation?.shopee_status || '',
         amount,
         synced_at: new Date(),
       };
@@ -352,13 +355,15 @@ exports.handlePancakeWebhook = async (req, res, next) => {
       let updated = contentChanged;
 
       if (existingOrder.source === 'shopee' && isPancakeOrderSettled(payload)) {
-        const amount = pancakeOrderAmount(payload)
-          || Number(existingOrder.marketplace_reconciliation?.amount || 0)
-          || Number(existingOrder.total_price || 0);
+        const amount = hasPancakeOrderAmount(payload)
+          ? pancakeOrderAmount(payload)
+          : Number(existingOrder.marketplace_reconciliation?.amount ?? existingOrder.total_price ?? 0);
         const settled = await settleShopeeOrder(existingOrder, {
           amount,
           provider: 'pancake',
-          statusName: String(payload.status_name || 'Đã đối soát trên Pancake'),
+          statusName: pancakeShopeeStatus(payload) === 'COMPLETED'
+            ? 'Shopee đã thanh toán (COMPLETED)'
+            : String(payload.status_name || 'Đã đối soát trên Pancake'),
           settledAt: pancakePaidAt(payload) || (payload.updated_at ? new Date(payload.updated_at) : new Date()),
         });
         updated = settled || updated;
@@ -740,7 +745,9 @@ exports.handlePancakeWebhook = async (req, res, next) => {
         await settleShopeeOrder(order, {
           amount: order.total_price,
           provider: 'pancake',
-          statusName: String(payload.status_name || 'Đã đối soát trên Pancake'),
+          statusName: pancakeShopeeStatus(payload) === 'COMPLETED'
+            ? 'Shopee đã thanh toán (COMPLETED)'
+            : String(payload.status_name || 'Đã đối soát trên Pancake'),
           settledAt: pancakePaidAt(payload) || (payload.updated_at ? new Date(payload.updated_at) : new Date()),
         });
       } else {

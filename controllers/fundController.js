@@ -26,7 +26,7 @@ exports.getSummary = async (req, res) => {
     // 2. Calculate Platform Balances
     // Get total revenue for each platform
     const completedOrders = await Order.find(recognizedRevenueFilter())
-      .select('source total_price tracking_enabled payment_method shipping_carrier revenue_account custom_group custom_other_cost')
+      .select('source total_price tracking_enabled payment_method shipping_carrier revenue_account custom_group custom_other_cost marketplace_reconciliation')
       .lean();
 
     // Get total withdrawn for each platform
@@ -115,7 +115,6 @@ exports.getSummary = async (req, res) => {
       Order.find({
         source: 'shopee',
         'marketplace_reconciliation.settlement_state': { $in: ['pending', 'expected'] },
-        'marketplace_reconciliation.amount': { $gt: 0 },
         is_replacement: { $ne: true },
         is_seeding: { $ne: true },
       })
@@ -124,7 +123,7 @@ exports.getSummary = async (req, res) => {
     ]);
     const useReconciledAmount = order => ({
       ...order,
-      total_price: Number(order.marketplace_reconciliation?.amount || order.total_price || 0),
+      total_price: Number(order.marketplace_reconciliation?.amount ?? order.total_price ?? 0),
     });
     const unpaidOrders = [...legacyUnpaidOrders, ...shopeePendingOrders.map(useReconciledAmount)];
     const unpaidByAccount = await buildOrderRevenueMap(unpaidOrders);

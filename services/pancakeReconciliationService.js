@@ -4,7 +4,9 @@ const {
   isShopeePancakeOrder,
   isPancakeOrderSettled,
   pancakeOrderAmount,
+  hasPancakeOrderAmount,
   pancakePaidAt,
+  pancakeShopeeStatus,
 } = require('../utils/pancakeSettlement');
 const { settleShopeeOrder } = require('./shopeeSettlementService');
 const { decryptConfigSecret, encryptConfigSecret } = require('../utils/encryptedConfig');
@@ -173,7 +175,7 @@ async function fetchPancakeReconciliations({ since } = {}) {
 const reconciliationIsPaid = session => String(session?.payment_status || '').trim().toLowerCase() === 'paid'
   || Boolean(session?.paid_at);
 
-const reconciliationOrderAmount = item => Number(item?.cod_amount || item?.pos_cod || item?.amount || 0);
+const reconciliationOrderAmount = item => Number(item?.cod_amount ?? item?.pos_cod ?? item?.amount ?? 0);
 
 const deduplicateRemoteOrders = groups => {
   const result = new Map();
@@ -202,7 +204,7 @@ async function applyReconciliation(remoteOrders, { mode = 'manual', reconciliati
   const settleLocalOrder = async (local, { amount, statusName, settledAt }) => {
     try {
       const didChange = await settleShopeeOrder(local, {
-        amount: amount || Number(local.marketplace_reconciliation?.amount || 0) || Number(local.total_price || 0),
+        amount: amount ?? local.marketplace_reconciliation?.amount ?? local.total_price ?? 0,
         provider: 'pancake',
         statusName,
         settledAt: settledAt || syncedAt,
@@ -238,10 +240,31 @@ async function applyReconciliation(remoteOrders, { mode = 'manual', reconciliati
 
     if (isPancakeOrderSettled(remote)) {
       await settleLocalOrder(local, {
-        amount: pancakeOrderAmount(remote),
-        statusName: String(remote.status_name || 'Đã đối soát trên Pancake'),
+        amount: hasPancakeOrderAmount(remote) ? pancakeOrderAmount(remote) : undefined,
+        statusName: pancakeShopeeStatus(remote) === 'COMPLETED'
+          ? 'Shopee đã thanh toán (COMPLETED)'
+          : String(remote.status_name || 'Đã đối soát trên Pancake'),
         settledAt: pancakePaidAt(remote) || (remote.updated_at ? new Date(remote.updated_at) : syncedAt),
       });
+    } else if ((hasPancakeOrderAmount(remote) || pancakeShopeeStatus(remote))
+      && local.marketplace_reconciliation?.provider !== 'shopee_manual'
+      && ['pending', 'expected'].includes(local.marketplace_reconciliation?.settlement_state)
+      && !['cancelled', 'returned'].includes(local.status)
+      && !['returning', 'returned', 'failed', 'cancelled'].includes(local.delivery_status)
+      && !['paid', 'refund_pending', 'refunded'].includes(local.payment_status)) {
+      // Refresh the expected payout, including legacy amounts clamped to zero.
+      // Only settlement above recognizes it in the platform balance.
+      const amount = hasPancakeOrderAmount(remote) ? pancakeOrderAmount(remote) : Number(local.total_price);
+      const shopeeStatus = pancakeShopeeStatus(remote) || local.marketplace_reconciliation.shopee_status || '';
+      if (Number(local.total_price) !== amount || Number(local.marketplace_reconciliation.amount) !== amount
+        || shopeeStatus !== (local.marketplace_reconciliation.shopee_status || '')) {
+        local.total_price = amount;
+        local.marketplace_reconciliation.amount = amount;
+        local.marketplace_reconciliation.shopee_status = shopeeStatus;
+        local.marketplace_reconciliation.synced_at = syncedAt;
+        await local.save();
+        changed += 1;
+      }
     }
   }
 

@@ -9,6 +9,27 @@ const { getSummary } = require('../controllers/fundController');
 
 afterEach(() => mock.restoreAll());
 
+test('settled negative Shopee payout reduces only Shopee balance; pending stays unpaid', async () => {
+  const orders = [
+    { source: 'shopee', status: 'completed', total_price: 100000, marketplace_reconciliation: { settlement_state: 'settled', amount: 100000 } },
+    { source: 'shopee', payment_method: 'transfer', status: 'completed', total_price: -3000, marketplace_reconciliation: { settlement_state: 'settled', amount: -3000 } },
+    { source: 'shopee', payment_method: 'transfer', status: 'pending', total_price: -5000, marketplace_reconciliation: { settlement_state: 'pending', amount: -5000 } },
+  ];
+  mock.method(Order, 'find', filter => ({ select() { return this; }, lean: async () => orders.filter(sift(filter)) }));
+  mock.method(FundTransaction, 'aggregate', async () => []);
+  mock.method(ImportTicket, 'aggregate', async () => []);
+  mock.method(SystemConfig, 'findOne', () => ({ lean: async () => null }));
+  const res = { status() { return this; }, json(body) { this.body = body; } };
+  await getSummary({}, res);
+  assert.equal(res.body.success, true);
+  const shopee = res.body.data.platformBalances.find(account => account.platform === 'shopee');
+  assert.equal(shopee.totalRevenue, 97000);
+  assert.equal(shopee.availableBalance, 97000);
+  assert.equal(shopee.unpaidAmount, -5000);
+  assert.equal(res.body.data.totalFundBalance, 0);
+  assert.equal(res.body.data.commonUnpaidAmount, 0);
+});
+
 test('unpaid Shopee balance excludes legacy completed orders and returning orders', async () => {
   const pending = total_price => ({ source: 'shopee', status: 'pending', payment_status: 'pending', total_price });
   const legacy = [99130, 99340, 100240, 96160].map(total_price => ({ source: 'shopee', total_price }));

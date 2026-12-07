@@ -30,6 +30,10 @@ const getFundAccountIds = async () => {
 const resolveOrderRevenueAccount = (order, enabledCarrierIds = DEFAULT_ENABLED_CARRIERS) => {
   const source = order?.source || 'khác';
 
+  // Shopee payouts (including fees) stay in the platform account.
+  if (source === 'shopee' && (order.marketplace_reconciliation
+    || order.revenue_account === 'shopee' || Number(order.total_price) < 0)) return source;
+
   // A confirmed bank transfer is already in a real shop account. Website
   // transfers stay in Website; transfers from every other source go to common.
   if (order?.payment_method === 'transfer') {
@@ -58,7 +62,8 @@ const buildOrderRevenueMap = async (orders) => {
   return orders.reduce((map, order) => {
     const account = resolveOrderRevenueAccount(order, enabledCarrierIds);
     const customOtherCost = order.custom_group ? Number(order.custom_other_cost || 0) : 0;
-    map[account] = (map[account] || 0) + Math.max(0, Number(order.total_price || 0) - customOtherCost);
+    const revenue = Number(order.total_price || 0) - customOtherCost;
+    map[account] = (map[account] || 0) + (order.source === 'shopee' ? revenue : Math.max(0, revenue));
     return map;
   }, {});
 };

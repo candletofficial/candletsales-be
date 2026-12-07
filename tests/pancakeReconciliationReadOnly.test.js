@@ -7,6 +7,51 @@ const { applyReconciliation } = require('../services/pancakeReconciliationServic
 
 afterEach(() => mock.restoreAll());
 
+test('documented order reconciliation field settles delivered orders without paid_at', async () => {
+  const order = {
+    _id: 'paid-order', orderId: 'PAID-API', pancake_order_id: 'paid-remote', source: 'shopee',
+    status: 'pending', payment_status: 'pending', delivery_status: 'delivered', total_price: 106545,
+    marketplace_reconciliation: { provider: 'pancake', settlement_state: 'pending', amount: 106545 },
+    async save() { return this; },
+  };
+  mock.method(Order, 'find', () => ({ select: async () => [order] }));
+  mock.method(Order, 'aggregate', async () => []);
+  mock.method(SystemConfig, 'findOneAndUpdate', async () => ({}));
+  const ledger = mock.method(FundTransaction, 'findOneAndUpdate', async () => ({}));
+  const remote = { id: 'paid-remote', status: 3, money_to_collect: 106545, reconciliation: { status_reconciliation: 'paid' } };
+  assert.equal((await applyReconciliation([remote])).changed, 1);
+  assert.equal(order.payment_status, 'paid');
+  assert.equal(order.marketplace_reconciliation.settlement_state, 'settled');
+  assert.equal(ledger.mock.calls[0].arguments[1].$set.platform_change, 106545);
+  assert.equal((await applyReconciliation([remote])).changed, 0);
+});
+
+test('COMPLETED recognizes the Shopee payout and repeated sync does not double credit', async () => {
+  const order = {
+    _id: 'local-display', orderId: '2612030A3GD636', pancake_order_id: 'remote-display', source: 'shopee',
+    status: 'pending', payment_status: 'pending', total_price: 106545,
+    marketplace_reconciliation: { provider: 'pancake', settlement_state: 'pending', amount: 106545 },
+    async save() { return this; },
+  };
+  mock.method(Order, 'find', () => ({ select: async () => [order] }));
+  mock.method(Order, 'aggregate', async () => []);
+  mock.method(SystemConfig, 'findOneAndUpdate', async () => ({}));
+  const ledger = new Map();
+  mock.method(FundTransaction, 'findOneAndUpdate', async (filter, update) => {
+    ledger.set(`${filter.order_id}:${filter.type}`, update.$set);
+  });
+  const remote = { id: 'remote-display', status: 3, histories: [{ shopee_status: { new: 'COMPLETED' } }] };
+  assert.equal((await applyReconciliation([remote])).changed, 1);
+  assert.equal((await applyReconciliation([remote])).changed, 0);
+  assert.equal(order.marketplace_reconciliation.shopee_status, 'COMPLETED');
+  assert.equal(order.marketplace_reconciliation.settlement_state, 'settled');
+  assert.equal(order.payment_status, 'paid');
+  assert.equal(order.status, 'completed');
+  assert.equal(order.total_price, 106545);
+  assert.equal(ledger.size, 1);
+  assert.equal([...ledger.values()][0].platform_change, 106545);
+});
+
 test('Pancake API reconciliation settles status 16 orders missed by the webhook', async () => {
   const local = [{
     _id: 'local-1', orderId: 'SHOPEE-1', pancake_order_id: 'remote-1', source: 'shopee',

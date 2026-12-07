@@ -60,6 +60,41 @@ beforeEach(() => {
 });
 afterEach(() => mock.restoreAll());
 
+test('order webhook reads paid status_reconciliation even while the POS status is delivered', async () => {
+  const order = makeOrder('pending');
+  mock.method(Order, 'findOne', async () => order);
+  const ledger = mock.method(FundTransaction, 'findOneAndUpdate', async () => ({}));
+  const res = response();
+  await handlePancakeWebhook({ body: {
+    id: 'pancake-1', status: 3, money_to_collect: 106545,
+    reconciliation: { status_reconciliation: 'paid' },
+  } }, res);
+  assert.equal(res.statusCode, 200);
+  assert.equal(order.status, 'completed');
+  assert.equal(order.payment_status, 'paid');
+  assert.equal(ledger.mock.calls[0].arguments[1].$set.platform_change, 106545);
+});
+
+test('negative payout webhook settles a signed debit and status-only retries retain it', async () => {
+  const order = makeOrder('pending');
+  mock.method(Order, 'findOne', async () => order);
+  const ledger = mock.method(FundTransaction, 'findOneAndUpdate', async () => ({}));
+  mock.method(Material, 'findById', () => assert.fail('Settlement must not move stock'));
+  for (const amounts of [{ money_to_collect: -3000 }, {}]) {
+    const res = response();
+    await handlePancakeWebhook({ body: { id: 'pancake-1', status: 16, ...amounts } }, res);
+    assert.equal(res.statusCode, 200);
+    assert.equal(order.total_price, -3000);
+    assert.equal(order.marketplace_reconciliation.amount, -3000);
+    assert.equal(order.status, 'completed');
+  }
+  for (const call of ledger.mock.calls) {
+    assert.equal(call.arguments[1].$set.platform_change, -3000);
+    assert.equal(call.arguments[1].$set.amount, 3000);
+    assert.deepEqual(call.arguments[0], { order_id: order._id, type: 'order_revenue' });
+  }
+});
+
 test('return codes and names take priority over conflicting carrier cancellation', () => {
   for (const status of [4, 5, '4', '5']) {
     assert.equal(classifyPancakeStatus({ status, partner: { partner_status: 'cancelled' } }), Number(status) === 4 ? 'returning' : 'returned');
@@ -279,7 +314,7 @@ test('partial Pancake events preserve fields that are absent from the payload', 
   assert.equal(order.items[0].unit_price, 50000);
 });
 
-test('Pancake status 16 immediately settles a Shopee order while COMPLETED alone does not', async () => {
+test('Shopee COMPLETED settles immediately and later status 16 keeps the same ledger key', async () => {
   const order = makeOrder('pending');
   mock.method(Order, 'findOne', async () => order);
   mock.method(FundTransaction, 'findOneAndUpdate', async () => ({}));
@@ -290,8 +325,9 @@ test('Pancake status 16 immediately settles a Shopee order while COMPLETED alone
     customer: { order_sources: ['-3'] },
     histories: [{ shopee_status: { new: 'COMPLETED' } }],
   } }, completedAtShopee);
-  assert.equal(order.status, 'pending');
-  assert.equal(order.marketplace_reconciliation, undefined);
+  assert.equal(completedAtShopee.statusCode, 200);
+  assert.equal(order.status, 'completed');
+  assert.equal(order.marketplace_reconciliation.settlement_state, 'settled');
 
   const settled = response();
   await handlePancakeWebhook({ body: {
@@ -305,7 +341,9 @@ test('Pancake status 16 immediately settles a Shopee order while COMPLETED alone
   assert.equal(order.marketplace_reconciliation.settlement_state, 'settled');
   assert.equal(order.marketplace_reconciliation.amount, 100000);
   assert.equal(settled.statusCode, 200);
-  assert.equal(FundTransaction.findOneAndUpdate.mock.callCount(), 1);
+  assert.equal(FundTransaction.findOneAndUpdate.mock.callCount(), 2);
+  assert.deepEqual(FundTransaction.findOneAndUpdate.mock.calls[0].arguments[0],
+    FundTransaction.findOneAndUpdate.mock.calls[1].arguments[0]);
 });
 
 test('Shopee-verified settlement is not reverted by stale Pancake status', async () => {

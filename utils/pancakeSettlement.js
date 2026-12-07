@@ -27,10 +27,32 @@ const pancakePaidAt = payload => validDateValue(payload?.paid_at)
 const isPancakeOrderSettled = payload => {
   if (Number(payload?.status) === 16) return true;
   if (pancakePaidAt(payload)) return true;
-  return String(payload?.reconciliation?.payment_status || '').trim().toLowerCase() === 'paid';
+  // Shop rule: the latest Shopee COMPLETED event recognizes the seller payout.
+  // Never use an old completion event after a return/cancellation.
+  if (pancakeShopeeStatus(payload) === 'COMPLETED'
+    && ![4, 5, 6, 7, 15].includes(Number(payload?.status))) return true;
+  // The order endpoint uses status_reconciliation; reconciliation sessions use
+  // payment_status. Both are seller settlement signals in Pancake's API.
+  return [payload?.reconciliation?.payment_status, payload?.reconciliation?.status_reconciliation]
+    .some(value => String(value || '').trim().toLowerCase() === 'paid');
 };
 
 const settlementStateForPayload = payload => isPancakeOrderSettled(payload) ? 'settled' : 'unknown';
+
+// Histories can arrive in either order; use the latest marketplace event.
+const pancakeShopeeStatus = payload => {
+  if (payload?.shopee_status) return String(payload.shopee_status).trim().toUpperCase();
+  const entries = (Array.isArray(payload?.histories) ? payload.histories : [])
+    .filter(entry => entry?.shopee_status?.new);
+  const latest = entries.reduce((selected, entry) => {
+    if (!selected) return entry;
+    const selectedTime = Date.parse(selected.updated_at);
+    const entryTime = Date.parse(entry.updated_at);
+    return Number.isFinite(selectedTime) && Number.isFinite(entryTime) && selectedTime > entryTime
+      ? selected : entry;
+  }, null);
+  return String(latest?.shopee_status?.new || '').trim().toUpperCase();
+};
 
 const isShopeePancakeOrder = payload => {
   if (!payload) return false;
@@ -45,21 +67,33 @@ const isShopeePancakeOrder = payload => {
   }).toLowerCase().includes('shopee');
 };
 
+const amountFields = [
+  'money_to_collect', 'cod', 'buyer_total_amount', 'total_price_after_sub_discount',
+  'fee_marketplace', 'total_price', 'total_discount', 'cash', 'transfer_money', 'charged_by_card',
+];
+const hasPancakeOrderAmount = payload => amountFields.some(key =>
+  payload?.[key] !== undefined && payload[key] !== null && payload[key] !== ''
+  && Number.isFinite(Number(payload[key])));
+
 const pancakeOrderAmount = payload => {
   // Pancake already calculates "Tiền cần thu" after every shop discount,
   // marketplace voucher and platform fee. Prefer that final value when sent.
-  const amountToCollect = numberValue(payload?.money_to_collect || payload?.cod);
-  if (amountToCollect > 0) return amountToCollect;
+  for (const key of ['money_to_collect', 'cod']) {
+    const value = payload?.[key];
+    if (value !== undefined && value !== null && value !== '' && Number.isFinite(Number(value))
+      && (key === 'money_to_collect' || Number(value) !== 0)) {
+      return Number(value); // Explicit zero and negative payouts are authoritative too.
+    }
+  }
 
   const marketplaceAmount = numberValue(payload?.buyer_total_amount || payload?.total_price_after_sub_discount);
-  if (marketplaceAmount > 0) return marketplaceAmount;
+  if (marketplaceAmount !== 0) return marketplaceAmount;
 
   const marketplaceFee = numberValue(payload?.fee_marketplace);
   if (marketplaceFee > 0) {
-    return Math.max(0,
-      numberValue(payload.total_price)
+    return numberValue(payload.total_price)
       - numberValue(payload.total_discount)
-      - marketplaceFee);
+      - marketplaceFee;
   }
   const directAmount = numberValue(payload?.cash)
     + numberValue(payload?.transfer_money)
@@ -80,10 +114,7 @@ const reconciliationSnapshot = (payload, syncedAt = new Date()) => ({
   provider: 'pancake',
   status_code: pancakeStatusCode(payload),
   status_name: String(payload?.status_name || ''),
-  shopee_status: String(payload?.shopee_status
-    || payload?.partner?.partner_status
-    || payload?.histories?.find?.(entry => entry?.shopee_status)?.shopee_status?.new
-    || ''),
+  shopee_status: pancakeShopeeStatus(payload),
   settlement_state: settlementStateForPayload(payload),
   amount: pancakeOrderAmount(payload),
   source_updated_at: sourceUpdatedAt(payload),
@@ -91,6 +122,8 @@ const reconciliationSnapshot = (payload, syncedAt = new Date()) => ({
 });
 
 module.exports = {
+  pancakeShopeeStatus,
+  hasPancakeOrderAmount,
   isShopeePancakeOrder,
   pancakeOrderAmount,
   pancakePaidAt,

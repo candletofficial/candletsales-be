@@ -45,7 +45,7 @@ const orderSchema = new mongoose.Schema({
         enum: ['expected', 'pending', 'settled', 'closed', 'unknown'],
         default: 'unknown',
       },
-      amount: { type: Number, min: 0, default: 0 },
+      amount: { type: Number, default: 0 },
       source_updated_at: { type: Date, default: null },
       synced_at: { type: Date, required: true },
     }, { _id: false }),
@@ -71,7 +71,7 @@ const orderSchema = new mongoose.Schema({
     type: [orderItemSchema],
     default: [],
   },
-  total_price: { type: Number, required: true, min: 0 }, // admin có thể chỉnh tay
+  total_price: { type: Number, required: true }, // admin có thể chỉnh tay
   logistics_cost: { type: Number, default: 0 },
   // Missing on legacy admin orders whose total_price included logistics_cost.
   // Normalized orders keep shop-paid shipping outside the customer total.

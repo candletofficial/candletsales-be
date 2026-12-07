@@ -30,7 +30,7 @@ exports.run = async (req, res) => {
     res.json({
       success: true,
       data,
-      message: `Đã đối soát Pancake và cập nhật ${data.changed || 0} đơn Shopee đã thanh toán.`,
+      message: `Đã đồng bộ Pancake và cập nhật ${data.changed || 0} đơn Shopee.`,
     });
   } catch (error) {
     console.error('Error reconciling Pancake Shopee orders:', error);
