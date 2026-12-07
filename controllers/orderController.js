@@ -745,6 +745,9 @@ exports.updateOrder = async (req, res, next) => {
     if (oldOrder.custom_group) {
       return res.status(409).json({ success: false, message: 'Đơn hàng custom đã được chốt và không thể chỉnh sửa.' });
     }
+    if (oldOrder.status === 'cancelled' || oldOrder.delivery_status === 'cancelled') {
+      return res.status(409).json({ success: false, message: 'Đơn hàng đã huỷ không thể chỉnh sửa, chỉ có thể xoá.' });
+    }
     // An order converted to seeding is an accounting snapshot. Generic edits
     // must not turn it back into a normal sale or alter the paid seeding cost.
     if (oldOrder.seeding_marked_at) {
@@ -1427,6 +1430,9 @@ exports.updateDeliveryStatus = async (req, res, next) => {
     const order = await Order.findById(req.params.id);
     if (!order) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy đơn hàng' });
+    }
+    if (order.status === 'cancelled' || order.delivery_status === 'cancelled') {
+      return res.status(409).json({ success: false, message: 'Đơn hàng đã huỷ không thể chỉnh sửa, chỉ có thể xoá.' });
     }
     if (delivery_status && delivery_status !== order.delivery_status && ['returned', 'cancelled'].includes(order.status)) {
       return res.status(400).json({ success: false, message: 'Đơn đã hoàn hoặc huỷ không thể đổi trạng thái giao hàng vì nguyên liệu đã được hoàn kho.' });
