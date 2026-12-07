@@ -194,7 +194,7 @@ const generateOrderId = () => `DH-${Math.floor(1000000 + Math.random() * 9000000
 const calcStatus = (actualStock, minStock) => {
   const actual = Number(actualStock);
   const min = Number(minStock);
-  if (actual === 0) return 'out_of_stock';
+  if (actual <= 0) return 'out_of_stock';
   if (actual <= min) return 'low_stock';
   return 'in_stock';
 };

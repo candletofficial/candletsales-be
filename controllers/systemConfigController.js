@@ -1,4 +1,5 @@
 const SystemConfig = require('../models/SystemConfig');
+const { triggerAutoConfirmImports } = require('../utils/inventoryHelpers');
 
 const PRIVATE_CONFIG_KEYS = new Set(['ai_analyst_config', 'openai_api_key', 'pancake_api_config']);
 
@@ -32,6 +33,9 @@ exports.updateConfig = async (req, res, next) => {
       await config.save();
     } else {
       config = await SystemConfig.create({ key, value });
+    }
+    if (key === 'auto_confirm_out_of_stock_imports' && value === true) {
+      await triggerAutoConfirmImports();
     }
     res.status(200).json({ success: true, data: config, message: 'Cập nhật cấu hình thành công' });
   } catch (error) {

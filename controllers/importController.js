@@ -44,10 +44,10 @@ exports.createImportTicket = async (req, res) => {
     let autoConfirm = false;
     const config = await SystemConfig.findOne({ key: 'auto_confirm_out_of_stock_imports' });
     if (config && config.value === true) {
-      // Kiểm tra xem có nguyên liệu nào trong phiếu đang hết hàng (actualStock === 0) không
+      // Kiểm tra xem có nguyên liệu nào trong phiếu đang hết hàng hoặc âm kho (actualStock <= 0) không
       for (const item of formattedItems) {
         const mat = await Material.findById(item.material_id);
-        if (mat && mat.actualStock === 0) {
+        if (mat && Number(mat.actualStock ?? mat.stock ?? 0) <= 0) {
           autoConfirm = true;
           break;
         }

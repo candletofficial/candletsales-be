@@ -76,7 +76,7 @@ const materialSchema = new mongoose.Schema({
 materialSchema.pre('save', function (next) {
   const actualStock = Number(this.actualStock);
   const minStock = Number(this.minStock);
-  if (actualStock === 0) {
+  if (actualStock <= 0) {
     this.status = 'out_of_stock';
   } else if (actualStock <= minStock) {
     this.status = 'low_stock';

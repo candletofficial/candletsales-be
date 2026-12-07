@@ -21,7 +21,7 @@ exports.getMaterials = async (req, res, next) => {
       }
       const actual = Number(obj.actualStock);
       const min = Number(obj.minStock);
-      if (actual === 0) obj.status = 'out_of_stock';
+      if (actual <= 0) obj.status = 'out_of_stock';
       else if (actual <= min) obj.status = 'low_stock';
       else obj.status = 'in_stock';
       return obj;
@@ -162,7 +162,7 @@ exports.setMaterialTracking = async (req, res, next) => {
 const calculateStatus = (actualStock, minStock) => {
   const actual = Number(actualStock);
   const min = Number(minStock);
-  if (actual === 0) return 'out_of_stock';
+  if (actual <= 0) return 'out_of_stock';
   if (actual <= min) return 'low_stock';
   return 'in_stock';
 };
