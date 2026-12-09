@@ -114,6 +114,8 @@ exports.getSummary = async (req, res) => {
         .lean(),
       Order.find({
         source: 'shopee',
+        status: { $nin: ['cancelled', 'returned'] },
+        delivery_status: { $nin: ['returning', 'returned', 'failed', 'cancelled'] },
         'marketplace_reconciliation.settlement_state': { $in: ['pending', 'expected'] },
         is_replacement: { $ne: true },
         is_seeding: { $ne: true },
