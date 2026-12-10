@@ -11,6 +11,7 @@ router.put('/:id', importController.updateImportTicket);
 router.put('/:id/complete', importController.completeImportTicket);
 router.delete('/:id', importController.deleteImportTicket);
 router.put('/:id/settle', importController.settleImportTicket);
+router.put('/:id/activate-settlement', importController.activateSettlement);
 router.post('/bulk-settle', importController.bulkSettleImportTickets);
 
 module.exports = router;

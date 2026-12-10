@@ -1,6 +1,14 @@
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
 
+const quickAccessItemSchema = new mongoose.Schema({
+  key: { type: String, required: true, trim: true, maxlength: 180 },
+  label: { type: String, required: true, trim: true, maxlength: 80 },
+  to: { type: String, trim: true, maxlength: 240 },
+  target: { type: String, trim: true, maxlength: 120 },
+  iconKey: { type: String, trim: true, maxlength: 40 },
+}, { _id: false });
+
 const userSchema = new mongoose.Schema(
   {
     name: {
@@ -63,6 +71,10 @@ const userSchema = new mongoose.Schema(
     isDefaultAdmin: {
       type: Boolean,
       default: false,
+    },
+    quickAccess: {
+      type: [quickAccessItemSchema],
+      default: undefined,
     },
   },
   { timestamps: true }

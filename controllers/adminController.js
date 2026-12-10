@@ -6,6 +6,7 @@ const ImportTicket = require('../models/ImportTicket');
 const InventoryCheck = require('../models/InventoryCheck');
 const FundTransaction = require('../models/FundTransaction');
 const AffiliateFee = require('../models/AffiliateFee');
+const ExpenseTicket = require('../models/ExpenseTicket');
 const { filterOrphanOrderRevenue } = require('../utils/filterOrphanOrderRevenue');
 const { groupFundHistory } = require('../utils/groupFundHistory');
 const { buildCurrentUnitCostResolver } = require('../utils/currentOrderCost');
@@ -313,7 +314,8 @@ exports.getDashboardStats = async (req, res) => {
       recentImports,
       recentInventoryChecks,
       recentFundTransactions,
-      affiliateFees
+      affiliateFees,
+      expenseTicketsCurrent
     ] = await Promise.all([
       Order.find({ ordered_at: { $gte: startOfCurrentPeriod, $lte: endOfPeriod } }),
       Order.find({ ordered_at: { $gte: startOfPrevPeriod, $lte: endOfPrevPeriod } }),
@@ -324,7 +326,8 @@ exports.getDashboardStats = async (req, res) => {
       ImportTicket.find({ status: 'completed' }).sort({ completed_at: -1 }).limit(3),
       InventoryCheck.find({}).sort({ createdAt: -1 }).limit(3),
       FundTransaction.find({}).sort({ createdAt: -1 }).limit(10).lean(),
-      AffiliateFee.find({})
+      AffiliateFee.find({}),
+      ExpenseTicket.find({ status: 'completed', createdAt: { $gte: startOfCurrentPeriod, $lte: endOfPeriod } })
     ]);
     const unitCostFor = await buildCurrentUnitCostResolver([...ordersCurrent, ...ordersPrev]);
     const visibleFundTransactions = groupFundHistory(await filterOrphanOrderRevenue(recentFundTransactions));
@@ -393,6 +396,7 @@ exports.getDashboardStats = async (req, res) => {
     const normalCompletedCurrent = activeCurrent.filter(o => !o.is_replacement && !o.is_seeding);
     const replacementCurrent = activeCurrent.filter(o => o.is_replacement);
     const seedingCurrent = activeCurrent.filter(o => o.is_seeding);
+    const expenseCostCurrent = expenseTicketsCurrent.reduce((sum, ticket) => sum + (Number(ticket.amount) || 0), 0);
 
     const normalCompletedPrev = activePrev.filter(o => !o.is_replacement && !o.is_seeding);
 
@@ -714,6 +718,7 @@ exports.getDashboardStats = async (req, res) => {
         cogs: currentCOGS,
         logisticsCost: currentLogistics,
         replacementCost: currentReplacementCost,
+        expenseCost: expenseCostCurrent,
         replacementOrders: replacementCurrent.length,
         seedingCost: currentSeedingCost,
         seedingCostGrowth: seedingCostGrowth !== null ? Number(seedingCostGrowth.toFixed(1)) : null,

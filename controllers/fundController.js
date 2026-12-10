@@ -22,8 +22,12 @@ exports.getSummary = async (req, res) => {
       { $group: { _id: null, totalBalance: { $sum: '$fund_change' } } }
     ]);
     const totalFundBalance = fundAgg.length > 0 ? fundAgg[0].totalBalance : 0;
-
-    // 2. Calculate Platform Balances
+    const [reservedAgg, releasedAgg] = await Promise.all([
+      FundTransaction.aggregate([{ $match: { type: 'import_payment_reservation' } }, { $lookup: { from: 'importtickets', localField: 'import_ticket_id', foreignField: '_id', as: 'ticket' } }, { $match: { 'ticket.0': { $exists: true } } }, { $group: { _id: null, total: { $sum: '$amount' } } }]),
+      FundTransaction.aggregate([{ $match: { type: 'import_payment_release' } }, { $group: { _id: null, total: { $sum: '$amount' } } }]),
+    ]);
+    const reservedImportAmount = Math.max(0, (reservedAgg[0]?.total || 0) - (releasedAgg[0]?.total || 0));
+    const availableFundBalance = totalFundBalance - reservedImportAmount;
     // Get total revenue for each platform
     const completedOrders = await Order.find(recognizedRevenueFilter())
       .select('source total_price tracking_enabled payment_method shipping_carrier revenue_account custom_group custom_other_cost marketplace_reconciliation')
@@ -141,6 +145,8 @@ exports.getSummary = async (req, res) => {
       success: true,
       data: {
         totalFundBalance,
+        reservedImportAmount,
+        availableFundBalance,
         platformBalances,
         adminDeposits,
         totalImportDebt,
@@ -177,18 +183,26 @@ exports.getTransactions = async (req, res) => {
       .sort({ createdAt: -1 })
       .lean();
 
+    // Do not show reservation history for import tickets that were deleted.
+    // The ledger row is retained for audit, but it is no longer an active
+    // transaction in the fund history view.
+    const visibleRecords = records.filter(record => (
+      !['import_payment_reservation', 'import_payment_release'].includes(record.type)
+      || Boolean(record.import_ticket_id)
+    ));
+
     // Include the topup if its withdrawal falls in the selected window but the
     // second ledger write completed later, outside that window.
-    const withdrawalIds = records.filter(record => record.type === 'revenue_withdrawal').map(record => record._id);
+    const withdrawalIds = visibleRecords.filter(record => record.type === 'revenue_withdrawal').map(record => record._id);
     if (withdrawalIds.length) {
       const linkedTopups = await FundTransaction.find({ type: 'ad_topup', related_transaction_id: { $in: withdrawalIds } })
         .populate('related_transaction_id').lean();
-      const existingIds = new Set(records.map(record => String(record._id)));
-      records.push(...linkedTopups.filter(record => !existingIds.has(String(record._id))));
+      const existingIds = new Set(visibleRecords.map(record => String(record._id)));
+      visibleRecords.push(...linkedTopups.filter(record => !existingIds.has(String(record._id))));
     }
 
     // Filter and paginate logical actions, not their individual ledger entries.
-    const validRecords = await filterOrphanOrderRevenue(records);
+    const validRecords = await filterOrphanOrderRevenue(visibleRecords);
     const history = filterFundHistory(groupFundHistory(validRecords), req.query);
     const total = history.length;
     const transactions = limit > 0 ? history.slice(skip, skip + limit) : history;
@@ -245,9 +259,15 @@ exports.withdrawCapital = async (req, res) => {
       { $group: { _id: null, totalBalance: { $sum: '$fund_change' } } }
     ]);
     const totalFundBalance = fundAgg.length > 0 ? fundAgg[0].totalBalance : 0;
+    const [reservedAgg, releasedAgg] = await Promise.all([
+      FundTransaction.aggregate([{ $match: { type: 'import_payment_reservation' } }, { $group: { _id: null, total: { $sum: '$amount' } } }]),
+      FundTransaction.aggregate([{ $match: { type: 'import_payment_release' } }, { $group: { _id: null, total: { $sum: '$amount' } } }]),
+    ]);
+    const reservedImportAmount = Math.max(0, (reservedAgg[0]?.total || 0) - (releasedAgg[0]?.total || 0));
+    const availableFundBalance = totalFundBalance - reservedImportAmount;
 
-    if (amount > totalFundBalance) {
-      return res.status(400).json({ success: false, message: 'Số tiền rút vượt quá tài sản chung' });
+    if (amount > availableFundBalance) {
+      return res.status(400).json({ success: false, message: 'Số tiền rút vượt quá tài sản khả dụng do có tiền đang niêm phong cho phiếu nhập' });
     }
 
     const transaction = new FundTransaction({

@@ -15,7 +15,10 @@ const importTicketSchema = new mongoose.Schema({
     default: 'Admin'
   },
   status: { type: String, enum: ['pending', 'completed'], default: 'pending' },
-  payment_status: { type: String, enum: ['unsettled', 'settled'], default: 'unsettled' },
+  payment_status: { type: String, enum: ['unsettled', 'reserved', 'settled'], default: 'unsettled' },
+  settlement_mode: { type: String, enum: ['advance', 'settle_now', 'draft_settlement'], default: 'advance' },
+  reserved_amount: { type: Number, default: 0, min: 0 },
+  reserved_at: { type: Date },
   note: { type: String, default: '' },
   completed_at: { type: Date }
 }, { timestamps: true });
