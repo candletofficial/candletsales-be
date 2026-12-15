@@ -284,7 +284,13 @@ const fetchDashboardData = async (options = {}) => {
     ]),
     ImportTicket.aggregate([
       { $match: { payment_status: { $ne: 'settled' } } },
-      { $group: { _id: null, totalDebt: { $sum: '$total_amount' } } },
+      { $group: { _id: null, totalDebt: { $sum: {
+        $cond: [
+          { $eq: ['$payment_status', 'reserved'] },
+          { $max: [0, { $subtract: ['$total_amount', { $ifNull: ['$reserved_amount', '$total_amount'] }] }] },
+          '$total_amount',
+        ],
+      } } } },
     ]),
     ImportTicket.find({
       status: 'completed',
