@@ -2,6 +2,7 @@ const ImportTicket = require('../models/ImportTicket');
 const Material = require('../models/Material');
 const SystemConfig = require('../models/SystemConfig');
 const FundTransaction = require('../models/FundTransaction');
+const { triggerAutoConfirmImports } = require('../utils/inventoryHelpers');
 
 const SETTLEMENT_MODES = ['advance', 'settle_now', 'draft_settlement'];
 
@@ -12,6 +13,8 @@ const getFundReservation = async (excludeTicketId = null) => {
     FundTransaction.aggregate([{ $match: match }, { $lookup: { from: 'importtickets', localField: 'import_ticket_id', foreignField: '_id', as: 'ticket' } }, { $match: { 'ticket.0': { $exists: true } } }, { $group: { _id: null, total: { $sum: '$amount' } } }]),
     FundTransaction.aggregate([
       { $match: { type: 'import_payment_release', ...(excludeTicketId ? { import_ticket_id: { $ne: excludeTicketId } } : {}) } },
+      { $lookup: { from: 'importtickets', localField: 'import_ticket_id', foreignField: '_id', as: 'ticket' } },
+      { $match: { 'ticket.0': { $exists: true } } },
       { $group: { _id: null, total: { $sum: '$amount' } } }
     ])
   ]);
@@ -103,21 +106,23 @@ exports.createImportTicket = async (req, res) => {
     });
 
     // --- LOGIC TỰ ĐỘNG DUYỆT (AUTO CONFIRM) ---
+    // Draft settlement tickets must remain pending until explicitly activated (unsealed).
     let autoConfirm = false;
-    const config = await SystemConfig.findOne({ key: 'auto_confirm_out_of_stock_imports' });
-    if (config && config.value === true) {
-      // Kiểm tra xem có nguyên liệu nào trong phiếu đang hết hàng hoặc âm kho (actualStock <= 0) không
-      for (const item of formattedItems) {
-        const mat = await Material.findById(item.material_id);
-        if (mat && Number(mat.actualStock ?? mat.stock ?? 0) <= 0) {
-          autoConfirm = true;
-          break;
+    if (settlement_mode !== 'draft_settlement') {
+      const config = await SystemConfig.findOne({ key: 'auto_confirm_out_of_stock_imports' });
+      if (config && config.value === true) {
+        // Kiểm tra xem có nguyên liệu nào trong phiếu đang hết hàng hoặc âm kho (actualStock <= 0) không
+        for (const item of formattedItems) {
+          const mat = await Material.findById(item.material_id);
+          if (mat && Number(mat.actualStock ?? mat.stock ?? 0) <= 0) {
+            autoConfirm = true;
+            break;
+          }
         }
       }
     }
 
-    // Draft settlement tickets must remain pending until explicitly activated.
-    if (autoConfirm && settlement_mode !== 'draft_settlement') {
+    if (autoConfirm) {
       newTicket.status = 'completed';
       newTicket.completed_at = new Date();
       
@@ -341,10 +346,19 @@ exports.activateSettlement = async (req, res) => {
     }
 
     const reservedAmount = Number(ticket.reserved_amount || ticket.total_amount || 0);
-    const totalFundBalance = await getFundBalance();
-    const availableAfterRelease = totalFundBalance;
-    if (exactAmount > availableAfterRelease) {
-      return res.status(400).json({ success: false, code: 'INSUFFICIENT_FUND', requiredAmount: exactAmount - availableAfterRelease, message: 'Tài sản chung không đủ để tất toán theo số tiền chính xác' });
+    const extraAmount = Math.max(0, exactAmount - reservedAmount);
+    if (extraAmount > 0) {
+      const totalFundBalance = await getFundBalance();
+      const otherReservedAmount = await getFundReservation(ticket._id);
+      const availableForExtra = totalFundBalance - otherReservedAmount - reservedAmount;
+      if (extraAmount > availableForExtra) {
+        return res.status(400).json({
+          success: false,
+          code: 'INSUFFICIENT_FUND',
+          requiredAmount: extraAmount - Math.max(0, availableForExtra),
+          message: 'Tài sản chung không đủ để tất toán phần chênh lệch vượt quá số tiền niêm phong'
+        });
+      }
     }
 
     const actor = req.user?.name || ticket.imported_by || 'Admin';
@@ -361,7 +375,12 @@ exports.activateSettlement = async (req, res) => {
     ticket.payment_status = 'settled';
     ticket.reserved_amount = 0;
     await ticket.save();
-    res.json({ success: true, data: ticket, message: 'Đã kích hoạt và tất toán phiếu nhập' });
+
+    // Sau khi mở niêm phong, kiểm tra nếu cấu hình tự động duyệt đang bật thì mới cập nhật kho
+    await triggerAutoConfirmImports();
+    const updatedTicket = await ImportTicket.findById(ticket._id);
+
+    res.json({ success: true, data: updatedTicket || ticket, message: 'Đã kích hoạt và tất toán phiếu nhập' });
   } catch (err) {
     console.error('Error activating settlement:', err);
     res.status(500).json({ success: false, message: 'Lỗi khi kích hoạt tất toán phiếu nhập' });

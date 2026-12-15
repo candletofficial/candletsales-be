@@ -18,10 +18,14 @@ const triggerAutoConfirmImports = async () => {
 
     const outOfStockIds = outOfStockMaterials.map(m => m._id.toString());
 
-    // Tìm các phiếu nhập pending có chứa nguyên liệu này
-    const pendingTickets = await ImportTicket.find({ status: 'pending' });
+    // Tìm các phiếu nhập pending có chứa nguyên liệu này (bỏ qua phiếu đang niêm phong / bản nháp tất toán)
+    const pendingTickets = await ImportTicket.find({
+      status: 'pending',
+      payment_status: { $ne: 'reserved' },
+    });
     
     for (const ticket of pendingTickets) {
+      if (ticket.payment_status === 'reserved') continue;
       let shouldConfirm = false;
       for (const item of ticket.items) {
         if (outOfStockIds.includes(item.material_id.toString())) {

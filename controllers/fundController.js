@@ -24,7 +24,7 @@ exports.getSummary = async (req, res) => {
     const totalFundBalance = fundAgg.length > 0 ? fundAgg[0].totalBalance : 0;
     const [reservedAgg, releasedAgg] = await Promise.all([
       FundTransaction.aggregate([{ $match: { type: 'import_payment_reservation' } }, { $lookup: { from: 'importtickets', localField: 'import_ticket_id', foreignField: '_id', as: 'ticket' } }, { $match: { 'ticket.0': { $exists: true } } }, { $group: { _id: null, total: { $sum: '$amount' } } }]),
-      FundTransaction.aggregate([{ $match: { type: 'import_payment_release' } }, { $group: { _id: null, total: { $sum: '$amount' } } }]),
+      FundTransaction.aggregate([{ $match: { type: 'import_payment_release' } }, { $lookup: { from: 'importtickets', localField: 'import_ticket_id', foreignField: '_id', as: 'ticket' } }, { $match: { 'ticket.0': { $exists: true } } }, { $group: { _id: null, total: { $sum: '$amount' } } }]),
     ]);
     const reservedImportAmount = Math.max(0, (reservedAgg[0]?.total || 0) - (releasedAgg[0]?.total || 0));
     const availableFundBalance = totalFundBalance - reservedImportAmount;
@@ -266,8 +266,8 @@ exports.withdrawCapital = async (req, res) => {
     ]);
     const totalFundBalance = fundAgg.length > 0 ? fundAgg[0].totalBalance : 0;
     const [reservedAgg, releasedAgg] = await Promise.all([
-      FundTransaction.aggregate([{ $match: { type: 'import_payment_reservation' } }, { $group: { _id: null, total: { $sum: '$amount' } } }]),
-      FundTransaction.aggregate([{ $match: { type: 'import_payment_release' } }, { $group: { _id: null, total: { $sum: '$amount' } } }]),
+      FundTransaction.aggregate([{ $match: { type: 'import_payment_reservation' } }, { $lookup: { from: 'importtickets', localField: 'import_ticket_id', foreignField: '_id', as: 'ticket' } }, { $match: { 'ticket.0': { $exists: true } } }, { $group: { _id: null, total: { $sum: '$amount' } } }]),
+      FundTransaction.aggregate([{ $match: { type: 'import_payment_release' } }, { $lookup: { from: 'importtickets', localField: 'import_ticket_id', foreignField: '_id', as: 'ticket' } }, { $match: { 'ticket.0': { $exists: true } } }, { $group: { _id: null, total: { $sum: '$amount' } } }]),
     ]);
     const reservedImportAmount = Math.max(0, (reservedAgg[0]?.total || 0) - (releasedAgg[0]?.total || 0));
     const availableFundBalance = totalFundBalance - reservedImportAmount;
