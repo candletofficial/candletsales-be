@@ -392,6 +392,40 @@ exports.getOrders = async (req, res, next) => {
   }
 };
 
+// GET /api/orders/status-reminders
+// Website orders and smart-tracking orders are the ones whose delivery status
+// is shown to customers, so they must be advanced manually until a final state.
+exports.STATUS_REMINDER_FILTER = {
+  $or: [{ source: 'website' }, { tracking_enabled: true }],
+  status: { $nin: ['cancelled', 'returned'] },
+  delivery_status: { $in: ['pending', 'confirmed', 'shipping', 'returning'] },
+};
+
+const STATUS_REMINDER_STALE_MS = 24 * 60 * 60 * 1000;
+
+exports.buildStatusReminderQuery = (now = new Date()) => ({
+  ...exports.STATUS_REMINDER_FILTER,
+  // Legacy orders have no delivery_status_updated_at; fall back to updatedAt.
+  $expr: {
+    $lt: [
+      { $ifNull: ['$delivery_status_updated_at', '$updatedAt'] },
+      new Date(now.getTime() - STATUS_REMINDER_STALE_MS),
+    ],
+  },
+});
+
+exports.getStatusReminders = async (req, res, next) => {
+  try {
+    const orders = await Order.find(exports.buildStatusReminderQuery())
+      .select('orderId customer_name source tracking_enabled delivery_status delivery_status_updated_at total_price ordered_at updatedAt')
+      .sort({ ordered_at: 1 })
+      .lean();
+    res.status(200).json({ success: true, data: orders, message: '' });
+  } catch (error) {
+    next(error);
+  }
+};
+
 // GET /api/orders/:id
 exports.getOrder = async (req, res, next) => {
   try {

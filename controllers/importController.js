@@ -6,21 +6,6 @@ const { triggerAutoConfirmImports } = require('../utils/inventoryHelpers');
 
 const SETTLEMENT_MODES = ['advance', 'settle_now', 'draft_settlement'];
 
-const getFundReservation = async (excludeTicketId = null) => {
-  const match = { type: 'import_payment_reservation' };
-  if (excludeTicketId) match.import_ticket_id = { $ne: excludeTicketId };
-  const [reserved, released] = await Promise.all([
-    FundTransaction.aggregate([{ $match: match }, { $lookup: { from: 'importtickets', localField: 'import_ticket_id', foreignField: '_id', as: 'ticket' } }, { $match: { 'ticket.0': { $exists: true } } }, { $group: { _id: null, total: { $sum: '$amount' } } }]),
-    FundTransaction.aggregate([
-      { $match: { type: 'import_payment_release', ...(excludeTicketId ? { import_ticket_id: { $ne: excludeTicketId } } : {}) } },
-      { $lookup: { from: 'importtickets', localField: 'import_ticket_id', foreignField: '_id', as: 'ticket' } },
-      { $match: { 'ticket.0': { $exists: true } } },
-      { $group: { _id: null, total: { $sum: '$amount' } } }
-    ])
-  ]);
-  return Math.max(0, (reserved[0]?.total || 0) - (released[0]?.total || 0));
-};
-
 const getFundBalance = async () => {
   const result = await FundTransaction.aggregate([{ $group: { _id: null, totalBalance: { $sum: '$fund_change' } } }]);
   return result[0]?.totalBalance || 0;
@@ -29,9 +14,7 @@ const getFundBalance = async () => {
 const canSettle = (ticket, req) => !ticket.imported_by || !req.user || ticket.imported_by === req.user.name || ticket.imported_by === 'Admin';
 
 const reserveOrSettleTicket = async (ticket, mode, req) => {
-  const totalFundBalance = await getFundBalance();
-  const reservedAmount = await getFundReservation();
-  const available = totalFundBalance - reservedAmount;
+  const available = await getFundBalance();
   const actor = req.user?.name || ticket.imported_by || 'Admin';
 
   if (available < ticket.total_amount) {
@@ -43,7 +26,7 @@ const reserveOrSettleTicket = async (ticket, mode, req) => {
 
   if (mode === 'draft_settlement') {
     await FundTransaction.create({
-      type: 'import_payment_reservation', amount: ticket.total_amount, fund_change: 0,
+      type: 'import_payment_reservation', amount: ticket.total_amount, fund_change: -ticket.total_amount,
       import_ticket_id: ticket._id,
       note: `Niêm phong tiền phiếu nhập ${ticket.code || ''}`,
       created_by: actor
@@ -226,8 +209,8 @@ exports.updateImportTicket = async (req, res) => {
       const nextReserved = Number(total_amount || 0);
       if (oldReserved !== nextReserved) {
         const actor = req.user?.name || ticket.imported_by || 'Admin';
-        await FundTransaction.create({ type: 'import_payment_release', amount: oldReserved, fund_change: 0, import_ticket_id: ticket._id, note: 'Điều chỉnh tiền niêm phong sau khi sửa phiếu nhập', created_by: actor });
-        await FundTransaction.create({ type: 'import_payment_reservation', amount: nextReserved, fund_change: 0, import_ticket_id: ticket._id, note: 'Cập nhật tiền niêm phong theo phiếu nhập mới', created_by: actor });
+        await FundTransaction.create({ type: 'import_payment_release', amount: oldReserved, fund_change: oldReserved, import_ticket_id: ticket._id, note: 'Điều chỉnh tiền niêm phong sau khi sửa phiếu nhập', created_by: actor });
+        await FundTransaction.create({ type: 'import_payment_reservation', amount: nextReserved, fund_change: -nextReserved, import_ticket_id: ticket._id, note: 'Cập nhật tiền niêm phong theo phiếu nhập mới', created_by: actor });
         ticket.reserved_amount = nextReserved;
       }
     }
@@ -259,7 +242,7 @@ exports.deleteImportTicket = async (req, res) => {
       await FundTransaction.create({
         type: 'import_payment_release',
         amount: reservedAmount,
-        fund_change: 0,
+        fund_change: reservedAmount,
         import_ticket_id: ticket._id,
         note: 'Release reservation on deleted import ticket',
         created_by: req.user?.name || 'Admin'
@@ -292,13 +275,7 @@ exports.settleImportTicket = async (req, res) => {
     }
 
     // 1. Lấy số dư quỹ hiện tại
-    const fundAgg = await FundTransaction.aggregate([
-      { $group: { _id: null, totalBalance: { $sum: '$fund_change' } } }
-    ]);
-    const totalFundBalance = fundAgg.length > 0 ? fundAgg[0].totalBalance : 0;
-
-    const reservedAmount = await getFundReservation();
-    const availableFundBalance = totalFundBalance - reservedAmount;
+    const availableFundBalance = await getFundBalance();
     if (availableFundBalance < ticket.total_amount) {
       return res.status(400).json({ 
         success: false, 
@@ -348,9 +325,7 @@ exports.activateSettlement = async (req, res) => {
     const reservedAmount = Number(ticket.reserved_amount || ticket.total_amount || 0);
     const extraAmount = Math.max(0, exactAmount - reservedAmount);
     if (extraAmount > 0) {
-      const totalFundBalance = await getFundBalance();
-      const otherReservedAmount = await getFundReservation(ticket._id);
-      const availableForExtra = totalFundBalance - otherReservedAmount - reservedAmount;
+      const availableForExtra = await getFundBalance();
       if (extraAmount > availableForExtra) {
         return res.status(400).json({
           success: false,
@@ -363,7 +338,7 @@ exports.activateSettlement = async (req, res) => {
 
     const actor = req.user?.name || ticket.imported_by || 'Admin';
     await FundTransaction.create({
-      type: 'import_payment_release', amount: reservedAmount, fund_change: 0,
+      type: 'import_payment_release', amount: reservedAmount, fund_change: reservedAmount,
       import_ticket_id: ticket._id, note: `Giải phóng niêm phong phiếu nhập ${ticket.code || ''}`, created_by: actor
     });
     if (exactAmount > 0) {

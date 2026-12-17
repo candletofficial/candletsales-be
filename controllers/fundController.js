@@ -22,12 +22,8 @@ exports.getSummary = async (req, res) => {
       { $group: { _id: null, totalBalance: { $sum: '$fund_change' } } }
     ]);
     const totalFundBalance = fundAgg.length > 0 ? fundAgg[0].totalBalance : 0;
-    const [reservedAgg, releasedAgg] = await Promise.all([
-      FundTransaction.aggregate([{ $match: { type: 'import_payment_reservation' } }, { $lookup: { from: 'importtickets', localField: 'import_ticket_id', foreignField: '_id', as: 'ticket' } }, { $match: { 'ticket.0': { $exists: true } } }, { $group: { _id: null, total: { $sum: '$amount' } } }]),
-      FundTransaction.aggregate([{ $match: { type: 'import_payment_release' } }, { $lookup: { from: 'importtickets', localField: 'import_ticket_id', foreignField: '_id', as: 'ticket' } }, { $match: { 'ticket.0': { $exists: true } } }, { $group: { _id: null, total: { $sum: '$amount' } } }]),
-    ]);
-    const reservedImportAmount = Math.max(0, (reservedAgg[0]?.total || 0) - (releasedAgg[0]?.total || 0));
-    const availableFundBalance = totalFundBalance - reservedImportAmount;
+    const reservedImportAmount = 0;
+    const availableFundBalance = totalFundBalance;
     // Get total revenue for each platform
     const completedOrders = await Order.find(recognizedRevenueFilter())
       .select('source total_price tracking_enabled payment_method shipping_carrier revenue_account custom_group custom_other_cost marketplace_reconciliation')
@@ -265,15 +261,9 @@ exports.withdrawCapital = async (req, res) => {
       { $group: { _id: null, totalBalance: { $sum: '$fund_change' } } }
     ]);
     const totalFundBalance = fundAgg.length > 0 ? fundAgg[0].totalBalance : 0;
-    const [reservedAgg, releasedAgg] = await Promise.all([
-      FundTransaction.aggregate([{ $match: { type: 'import_payment_reservation' } }, { $lookup: { from: 'importtickets', localField: 'import_ticket_id', foreignField: '_id', as: 'ticket' } }, { $match: { 'ticket.0': { $exists: true } } }, { $group: { _id: null, total: { $sum: '$amount' } } }]),
-      FundTransaction.aggregate([{ $match: { type: 'import_payment_release' } }, { $lookup: { from: 'importtickets', localField: 'import_ticket_id', foreignField: '_id', as: 'ticket' } }, { $match: { 'ticket.0': { $exists: true } } }, { $group: { _id: null, total: { $sum: '$amount' } } }]),
-    ]);
-    const reservedImportAmount = Math.max(0, (reservedAgg[0]?.total || 0) - (releasedAgg[0]?.total || 0));
-    const availableFundBalance = totalFundBalance - reservedImportAmount;
 
-    if (amount > availableFundBalance) {
-      return res.status(400).json({ success: false, message: 'Số tiền rút vượt quá tài sản khả dụng do có tiền đang niêm phong cho phiếu nhập' });
+    if (amount > totalFundBalance) {
+      return res.status(400).json({ success: false, message: 'Số tiền rút vượt quá tài sản chung hiện có' });
     }
 
     const transaction = new FundTransaction({

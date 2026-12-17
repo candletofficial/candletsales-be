@@ -3,6 +3,7 @@ const router = express.Router();
 const {
   getOrders,
   getOrder,
+  getStatusReminders,
   createOrder,
   updateOrder,
   deleteOrder,
@@ -20,6 +21,7 @@ const { createTrackingLink } = require('../controllers/orderTrackingController')
 router.use(protect, adminOnly);
 
 router.route('/').get(getOrders).post(createOrder);
+router.get('/status-reminders', getStatusReminders);
 router.route('/:id').get(getOrder).put(updateOrder).delete(deleteOrder);
 router.post('/:id/tracking-link', createTrackingLink);
 router.route('/:id/items/:index/materials').get(getItemMaterials).put(updateItemMaterials);

@@ -144,9 +144,30 @@ const orderSchema = new mongoose.Schema({
     default: 'pending',
   },
   cancelled_reason: { type: String, default: '' },
+  // Thời điểm delivery_status thay đổi gần nhất (dùng để nhắc cập nhật trạng thái).
+  // Đơn cũ chưa có trường này sẽ dùng tạm updatedAt.
+  delivery_status_updated_at: { type: Date, default: null },
   cancelled_at: { type: Date, default: null },
   return_cost: { type: Number, default: 0 },   // Chi phí hoàn (lấy từ cấu hình khi đánh dấu hoàn)
   returned_at: { type: Date, default: null },   // Thời điểm đánh dấu hoàn
 }, { timestamps: true });
+
+orderSchema.pre('save', function stampDeliveryStatus() {
+  if (this.isNew || this.isModified('delivery_status')) {
+    this.delivery_status_updated_at = new Date();
+  }
+});
+
+function stampDeliveryStatusOnUpdate() {
+  const update = this.getUpdate();
+  if (!update || Array.isArray(update)) return;
+  const changesStatus = Object.prototype.hasOwnProperty.call(update, 'delivery_status')
+    || (update.$set && Object.prototype.hasOwnProperty.call(update.$set, 'delivery_status'));
+  if (changesStatus) {
+    update.$set = { ...(update.$set || {}), delivery_status_updated_at: new Date() };
+  }
+}
+
+orderSchema.pre(['findOneAndUpdate', 'updateOne', 'updateMany'], stampDeliveryStatusOnUpdate);
 
 module.exports = mongoose.model('Order', orderSchema);
