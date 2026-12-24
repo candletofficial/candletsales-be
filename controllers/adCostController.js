@@ -188,7 +188,10 @@ exports.getAdCosts = async (req, res, next) => {
 // POST /api/ad-costs
 exports.createAdCost = async (req, res, next) => {
   try {
-    const { date, platform, base_amount, vat, amount, note } = req.body;
+    const { date, platform, base_amount, note } = req.body;
+    // VAT đã được trừ ở lần nạp tiền, không tính lại khi tạo chi phí.
+    const vat = 0;
+    const amount = Number(base_amount);
 
     // Kiểm tra số dư quảng cáo
     const topupAgg = await FundTransaction.aggregate([
@@ -226,7 +229,10 @@ exports.createAdCost = async (req, res, next) => {
 // PUT /api/ad-costs/:id
 exports.updateAdCost = async (req, res, next) => {
   try {
-    const { date, platform, base_amount, vat, amount, note } = req.body;
+    const { date, platform, base_amount, note } = req.body;
+    // VAT đã được trừ ở lần nạp tiền, không tính lại khi sửa chi phí.
+    const vat = 0;
+    const amount = Number(base_amount);
     
     // Find old record to know old base_amount
     const oldRecord = await AdCost.findById(req.params.id);
